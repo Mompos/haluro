@@ -2,7 +2,7 @@
 import { changes, getRoll } from './db.js';
 import { $, esc, html } from './dom.js';
 import { icon } from './icons.js';
-import { registerPWA } from './pwa.js';
+import { registerPWA, toast } from './pwa.js';
 import { destinations, hrefFor, parseHash, routeById, settingsRoute } from './routes.js';
 import { settings } from './store.js';
 import { renderAjustes } from './views/ajustes.js';
@@ -10,11 +10,13 @@ import { renderArchivo } from './views/archivo.js';
 import { renderMedir } from './views/medir.js';
 import { renderPlaceholder } from './views/placeholders.js';
 import { renderRevelar } from './views/revelar.js';
+import { renderSol } from './views/sol.js';
 import * as runner from './revelado-run.js';
+import { startAvisos } from './sol-avisos.js';
 
 const views = {
   medir: renderMedir,
-  sol: renderPlaceholder('sol'),
+  sol: renderSol,
   revelar: renderRevelar,
   quimica: renderPlaceholder('quimica'),
   archivo: renderArchivo,
@@ -141,3 +143,8 @@ applyTheme(settings.get());
 showActiveRoll();
 navigate();
 registerPWA();
+startAvisos();
+// Recordatorio de luz (Sol) mientras la app está abierta.
+window.addEventListener('haluro:aviso', (e) =>
+  toast(`${e.detail.title} · ${e.detail.body}`, [['Ver', true, () => (location.hash = hrefFor('sol'))], ['Vale', false]]),
+);

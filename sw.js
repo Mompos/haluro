@@ -2,7 +2,7 @@
 // Al cambiar cualquier archivo, sube VERSION: así el navegador descarga la versión nueva
 // y la app ofrece "Actualizar" (ver js/pwa.js).
 
-const VERSION = 'haluro-v0.3.0';
+const VERSION = 'haluro-v0.7.0';
 
 // Todo lo que la app necesita. tests/sw.test.js comprueba que la lista esté completa.
 const ASSETS = [
@@ -23,7 +23,10 @@ const ASSETS = [
   './js/lib/exposicion.js',
   './js/lib/medicion.js',
   './js/lib/revelado.js',
+  './js/lib/luna.js',
+  './js/lib/sol.js',
   './js/routes.js',
+  './js/sol-avisos.js',
   './js/store.js',
   './js/wakelock.js',
   './js/views/ajustes.js',
@@ -31,6 +34,8 @@ const ASSETS = [
   './js/views/medir.js',
   './js/views/placeholders.js',
   './js/views/revelar.js',
+  './js/views/sol.js',
+  './js/views/sol-ar.js',
   './fonts/inter-latin-400-normal.woff2',
   './fonts/inter-latin-600-normal.woff2',
   './fonts/jetbrains-mono-latin-400-normal.woff2',
