@@ -4,12 +4,6 @@ import { icon } from '../icons.js';
 import { routeById } from '../routes.js';
 
 const pending = {
-  medir: [
-    'Luminancia por cámara: promedio ponderado al centro y puntual tocando la imagen.',
-    'EV y triángulo ISO · apertura · velocidad interactivo.',
-    'Reciprocidad para exposiciones largas por película (HP5, Tri-X, Portra, CineStill…).',
-    'En escritorio: webcam o foto subida con EXIF.',
-  ],
   sol: [
     'Posición solar por fecha, hora y coordenadas.',
     'Amanecer, hora dorada, cenit, hora azul y atardecer.',

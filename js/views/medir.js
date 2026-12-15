@@ -1,0 +1,663 @@
+// Medir: exposímetro de luz reflejada con la cámara (o una foto con EXIF), triángulo de
+// exposición y corrección de reciprocidad. Fórmulas en ../lib/exposicion.js y ../lib/medicion.js.
+import { changes, getRoll } from '../db.js';
+import { $, esc, segment, setSegment } from '../dom.js';
+import { icon } from '../icons.js';
+import { readExif } from '../lib/exif.js';
+import {
+  evFromSettings, F_SCALE, FILMS, fmtF, fmtStops, fmtTime, ISO_SCALE, log2, luminanceFromEV,
+  matchFilm, nearestIndex, reciprocity, solve, T_SCALE,
+} from '../lib/exposicion.js';
+import { grab, meter } from '../lib/medicion.js';
+import { settings } from '../store.js';
+import { keepAwake } from '../wakelock.js';
+
+const UI_KEY = 'haluro.medir.ui';
+const COMP_SCALE = Array.from({ length: 19 }, (_, i) => (i - 9) / 3);
+const ZONES = ['0', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X'];
+const REFS = [
+  [15, 'Sol pleno, sujeto frontal (Sunny 16)'],
+  [13, 'Nublado brillante'],
+  [12, 'Nublado, sin sombras'],
+  [8, 'Interior luminoso de día'],
+  [5, 'Salón de casa de noche'],
+];
+
+const DEFAULT_UI = {
+  source: 'camera', // camera | photo
+  mode: 'center', // center | spot
+  prio: 'A', // A: fijas f/ · S: fijas tiempo
+  filmId: 'hp5',
+  iso: 400,
+  N: 8,
+  t: 1 / 125,
+  comp: 0,
+  phoneN: 1.8, // apertura del lente del móvil
+  trim: 0, // ajuste fino de la lectura absoluta (EV)
+  relBase: null, // calibración del modo relativo
+  manual: { N: 1.8, t: 0.01, iso: 100 }, // foto sin EXIF
+  rollApplied: null, // último rollo activo cuyo ISO y película se aplicaron
+};
+
+const readUI = () => {
+  try {
+    const raw = JSON.parse(localStorage.getItem(UI_KEY) || '{}');
+    return { ...DEFAULT_UI, ...raw, manual: { ...DEFAULT_UI.manual, ...raw.manual } };
+  } catch {
+    return { ...DEFAULT_UI };
+  }
+};
+const writeUI = (ui) => {
+  try {
+    localStorage.setItem(UI_KEY, JSON.stringify(ui));
+  } catch {
+    /* sin almacenamiento */
+  }
+};
+
+/** Exposición e ISO reales del sensor, si el navegador los expone (Chrome Android suele hacerlo).
+ *  exposureTime viene en unidades de 100 µs según la especificación Image Capture. */
+function sensorExposure(track) {
+  const s = track?.getSettings?.();
+  return s && s.exposureTime > 0 && s.iso > 0 ? { t: s.exposureTime / 10000, iso: s.iso } : null;
+}
+
+const fmtLum = (L) => (L >= 100 ? Math.round(L).toLocaleString('es') : L >= 1 ? L.toFixed(1) : L.toFixed(3));
+const fmtEV = (v) => v.toFixed(1).replace('-', '−');
+
+export function renderMedir(main) {
+  const ui = readUI();
+  const save = () => writeUI(ui);
+  let spot = { x: 0.5, y: 0.5 };
+  let hold = false;
+  let reading = null;
+  let ema = null;
+  let photo = null; // { url, exif }
+  let stream = null;
+  let camState = 'idle'; // idle · starting · live · denied · unavailable · error
+  let camError = '';
+  let roll = null;
+  let drag = null;
+  let raf = 0;
+  let lastTick = 0;
+  let lastTriKey = '';
+  let alive = true;
+
+  main.innerHTML = `
+    <div class="medir">
+      <div class="medir-col">
+        <div class="vf" data-vf>
+          <video playsinline muted autoplay hidden></video>
+          <img alt="Foto medida" hidden>
+          <button type="button" class="vf-tap" data-tap hidden aria-label="Tocar la imagen para medir en puntual">
+            <svg class="vf-overlay" viewBox="0 0 100 75" preserveAspectRatio="none" aria-hidden="true"></svg>
+          </button>
+          <div class="vf-empty" data-empty></div>
+        </div>
+        <div class="medir-tools">
+          ${segment('source', ui.source, [['camera', 'Cámara'], ['photo', 'Foto']])}
+          ${segment('mode', ui.mode, [['center', 'Ponderada'], ['spot', 'Puntual']])}
+          <div class="row row--fill">
+            <button type="button" class="key" data-action="hold" aria-pressed="false">${icon('pause', 18)} <span>Retener</span></button>
+            <button type="button" class="key" data-action="cal" aria-expanded="false">${icon('sliders-horizontal', 18)} Calibrar</button>
+            <label class="key file-key" data-other hidden>${icon('upload', 18)} Otra foto
+              <input type="file" accept="image/*" class="sr-only" data-file></label>
+          </div>
+        </div>
+        <section class="panel readout" aria-live="off">
+          <div class="readout-main">
+            <p class="hx-label">EV<sub>100</sub></p>
+            <p class="t-readout-xl hx-num" data-ev>––.–</p>
+          </div>
+          <dl class="kv readout-kv">
+            <dt class="muted">Luminancia</dt><dd class="hx-num t-data" data-lum>—</dd>
+            <dt class="muted" data-dk>Δ gris medio</dt><dd class="hx-num t-data" data-delta>—</dd>
+            <dt class="muted">Modo</dt><dd class="t-caption" data-status>Esperando imagen</dd>
+          </dl>
+          <p class="note note--warn" data-clip hidden></p>
+          <p class="t-caption muted" data-relhint hidden>Este navegador no da la exposición del sensor: solo se miden diferencias (Δ). Pulsa Calibrar y apunta a algo de EV conocido para obtener EV absoluto.</p>
+        </section>
+        <section class="panel" data-cal hidden></section>
+        <section class="panel" data-manual hidden></section>
+      </div>
+      <div class="medir-col">
+        <section class="panel" data-roll hidden></section>
+        <section class="panel" data-tri></section>
+        <section class="panel" data-rec></section>
+        ${formulas()}
+      </div>
+    </div>`;
+
+  const video = $('video', main);
+  const img = $('img', main);
+  const tapBtn = $('[data-tap]', main);
+  const overlay = $('.vf-overlay', main);
+  const emptyEl = $('[data-empty]', main);
+  const tri = $('[data-tri]', main);
+  const rec = $('[data-rec]', main);
+  const cal = $('[data-cal]', main);
+  const manualEl = $('[data-manual]', main);
+  const canvas = document.createElement('canvas');
+
+  // ======================= Cámara =======================
+  async function startCam() {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      camState = 'unavailable';
+      camError = window.isSecureContext ? 'Este navegador no ofrece acceso a la cámara.' : 'La cámara solo funciona en HTTPS o localhost.';
+      return drawVF();
+    }
+    camState = 'starting';
+    drawVF();
+    try {
+      const s = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 960 } },
+        audio: false,
+      });
+      if (!alive || ui.source !== 'camera') return s.getTracks().forEach((t) => t.stop());
+      stream = s;
+      video.srcObject = s;
+      await video.play().catch(() => {});
+      camState = 'live';
+      keepAwake(true);
+    } catch (e) {
+      const denied = e && (e.name === 'NotAllowedError' || e.name === 'SecurityError');
+      camState = denied ? 'denied' : 'error';
+      camError = denied ? 'Permiso de cámara denegado.' : `No se pudo abrir la cámara (${e?.name || 'error'}).`;
+    }
+    drawVF();
+  }
+
+  function stopCam() {
+    stream?.getTracks().forEach((t) => t.stop());
+    stream = null;
+    video.srcObject = null;
+    if (camState === 'live' || camState === 'starting') camState = 'idle';
+    keepAwake(false);
+  }
+
+  const onVisibility = () => {
+    if (document.hidden) {
+      stopCam();
+      drawVF();
+    } else if (ui.source === 'camera' && camState === 'idle') startCam();
+  };
+  document.addEventListener('visibilitychange', onVisibility);
+
+  // ======================= Visor =======================
+  function drawVF() {
+    const live = ui.source === 'camera' && camState === 'live';
+    const showPhoto = ui.source === 'photo' && !!photo;
+    video.hidden = !live;
+    img.hidden = !showPhoto;
+    tapBtn.hidden = !(live || showPhoto);
+    emptyEl.hidden = live || showPhoto;
+    $('[data-other]', main).hidden = !showPhoto;
+    drawOverlay();
+    if (!emptyEl.hidden) emptyEl.innerHTML = emptyHTML();
+    manualEl.hidden = !(showPhoto && (!photo.exif || photo.exif.partial));
+    if (!manualEl.hidden) drawManual();
+  }
+
+  function emptyHTML() {
+    const blocked = ['denied', 'unavailable', 'error'].includes(camState);
+    if (ui.source === 'camera' && camState === 'starting') return '<p class="muted">Abriendo cámara…</p>';
+    if (ui.source === 'camera' && camState === 'idle')
+      return `<button type="button" class="key key--primary" data-action="cam">${icon('camera', 18)} Activar cámara</button>`;
+    return `
+      <p class="t-caption muted">${blocked ? `${esc(camError)} Usa una foto: su EXIF da una lectura absoluta.` :
+        'Arrastra una foto aquí o elige una. El EXIF (f/, tiempo, ISO) convierte la foto en una lectura absoluta.'}</p>
+      <div class="row">
+        <label class="key key--primary file-key">${icon('camera', 18)} Tomar foto
+          <input type="file" accept="image/*" capture="environment" class="sr-only" data-file></label>
+        <label class="key file-key">${icon('upload', 18)} Subir archivo
+          <input type="file" accept="image/*" class="sr-only" data-file></label>
+      </div>
+      ${blocked && ui.source === 'camera' ? '<button type="button" class="key" data-action="cam">Reintentar cámara</button>' : ''}`;
+  }
+
+  /** Rectángulo que ocupa la imagen dentro del visor (object-fit: contain deja bandas). */
+  function mediaRect() {
+    const r = tapBtn.getBoundingClientRect();
+    const mw = ui.source === 'camera' ? video.videoWidth : img.naturalWidth;
+    const mh = ui.source === 'camera' ? video.videoHeight : img.naturalHeight;
+    if (!mw || !mh) return { r, x: 0, y: 0, w: r.width, h: r.height };
+    const s = Math.min(r.width / mw, r.height / mh);
+    const w = mw * s;
+    const h = mh * s;
+    return { r, x: (r.width - w) / 2, y: (r.height - h) / 2, w, h };
+  }
+
+  function drawOverlay() {
+    const grid = [33.33, 66.66].map((x) => `<line x1="${x}" x2="${x}" y1="0" y2="75" class="vf-grid"/>`).join('') +
+      [25, 50].map((y) => `<line y1="${y}" y2="${y}" x1="0" x2="100" class="vf-grid"/>`).join('');
+    let mark;
+    if (ui.mode === 'center') mark = '<circle cx="50" cy="37.5" r="18.75" class="vf-center"/>';
+    else {
+      const m = mediaRect();
+      const sx = m.r.width ? ((m.x + spot.x * m.w) / m.r.width) * 100 : 50;
+      const sy = m.r.height ? ((m.y + spot.y * m.h) / m.r.height) * 75 : 37.5;
+      const hot = reading && (reading.clipHi > 0.08 || reading.clipLo > 0.08);
+      mark = `<g transform="translate(${sx.toFixed(2)} ${sy.toFixed(2)})" class="${hot ? 'vf-spot vf-spot--hot' : 'vf-spot'}">
+        <circle r="3.75"/><line x1="-6" x2="-4.3" y1="0" y2="0"/><line x1="4.3" x2="6" y1="0" y2="0"/></g>`;
+    }
+    overlay.innerHTML = grid + mark;
+  }
+
+  tapBtn.addEventListener('click', (e) => {
+    const m = mediaRect();
+    const px = (e.clientX - m.r.left - m.x) / m.w;
+    const py = (e.clientY - m.r.top - m.y) / m.h;
+    if (!(px >= 0 && px <= 1 && py >= 0 && py <= 1)) return;
+    spot = { x: px, y: py };
+    setMode('spot');
+  });
+
+  // Arrastrar una foto al visor.
+  const vf = $('[data-vf]', main);
+  vf.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    vf.dataset.drag = '';
+  });
+  vf.addEventListener('dragleave', () => delete vf.dataset.drag);
+  vf.addEventListener('drop', (e) => {
+    e.preventDefault();
+    delete vf.dataset.drag;
+    onFile(e.dataTransfer.files?.[0]);
+  });
+
+  async function onFile(file) {
+    if (!file) return;
+    const exif = await readExif(file);
+    if (photo?.url) URL.revokeObjectURL(photo.url);
+    photo = { url: URL.createObjectURL(file), exif };
+    if (exif?.partial) ui.manual = { N: exif.N || ui.manual.N, t: exif.t || ui.manual.t, iso: exif.iso || ui.manual.iso };
+    img.src = photo.url;
+    await img.decode().catch(() => {});
+    setHold(false);
+    setSource('photo');
+  }
+
+  main.addEventListener('change', (e) => {
+    if (e.target.matches('[data-file]')) onFile(e.target.files?.[0]);
+  });
+
+  // ======================= Controles =======================
+  function setSource(v) {
+    ui.source = v;
+    save();
+    setSegment($('[data-segment="source"]', main), v);
+    ema = null;
+    reading = null;
+    if (v === 'camera') startCam();
+    else stopCam();
+    drawVF();
+    drawReadout();
+  }
+  function setMode(v) {
+    ui.mode = v;
+    save();
+    setSegment($('[data-segment="mode"]', main), v);
+    ema = null;
+    drawOverlay();
+  }
+  function setHold(v) {
+    hold = v;
+    const b = $('[data-action="hold"]', main);
+    b.setAttribute('aria-pressed', String(v));
+    b.innerHTML = `${icon(v ? 'play' : 'pause', 18)} <span>${v ? 'Retenida' : 'Retener'}</span>`;
+  }
+
+  main.addEventListener('click', (e) => {
+    const seg = e.target.closest('[data-segment] button');
+    if (seg) {
+      const name = seg.closest('[data-segment]').dataset.segment;
+      if (name === 'source') setSource(seg.dataset.value);
+      if (name === 'mode') setMode(seg.dataset.value);
+      if (name === 'prio') {
+        ui.prio = seg.dataset.value;
+        save();
+        drawTri(true);
+      }
+      return;
+    }
+    const a = e.target.closest('[data-action]')?.dataset.action;
+    if (a === 'cam') startCam();
+    if (a === 'hold') setHold(!hold);
+    if (a === 'cal') {
+      cal.hidden = !cal.hidden;
+      e.target.closest('[data-action]').setAttribute('aria-expanded', String(!cal.hidden));
+      if (!cal.hidden) drawCal();
+    }
+    if (a === 'cal-close') {
+      cal.hidden = true;
+      $('[data-action="cal"]', main).setAttribute('aria-expanded', 'false');
+    }
+    if (a === 'cal-set' && reading) {
+      ui.relBase = Number($('[data-ref]', main).value) - reading.raw;
+      save();
+      drawCal();
+    }
+    if (a === 'cal-clear') {
+      ui.relBase = null;
+      save();
+      drawCal();
+    }
+    if (a === 'use-roll' && roll) applyRoll(roll);
+    const step = e.target.closest('[data-step]');
+    if (step) stepDial(step.closest('[data-dial]').dataset.dial, Number(step.dataset.step));
+  });
+
+  // ======================= Calibración y foto sin EXIF =======================
+  function drawCal() {
+    const abs = reading?.kind === 'abs';
+    const s = ui.source === 'camera' && stream ? sensorExposure(stream.getVideoTracks()[0]) : null;
+    cal.innerHTML = `
+      <div class="panel-head"><h2 class="t-heading">Calibración</h2>
+        <button type="button" class="icon-btn" data-action="cal-close" aria-label="Cerrar">${icon('x', 20)}</button></div>
+      ${ui.source === 'camera' ? `
+        <label class="field"><span class="hx-label">Apertura del lente del móvil</span>
+          <input class="input hx-num" type="number" inputmode="decimal" step="0.1" min="0.9" max="4" value="${ui.phoneN}" data-in="phoneN">
+          <span class="t-caption muted">La mayoría: f/1.5 a f/2.2. Solo cuenta si el sensor reporta tiempo e ISO.</span></label>` : ''}
+      ${abs ? `
+        <label class="field"><span class="hx-label">Ajuste fino · <span class="hx-num" data-trimv>${ui.trim > 0 ? '+' : ''}${ui.trim.toFixed(1)}</span> EV</span>
+          <input class="range" type="range" min="-3" max="3" step="0.1" value="${ui.trim}" data-in="trim">
+          <span class="t-caption muted">Compara con un fotómetro de confianza y corrige la diferencia.</span></label>` : `
+        <p class="t-caption muted">Apunta a una escena de EV conocido y fija la referencia. Vale mientras la exposición automática de la cámara no cambie mucho: úsalo para comparar zonas.</p>
+        <select class="input" data-ref aria-label="Referencia">${REFS.map(([ev, l]) => `<option value="${ev}">EV ${ev} · ${esc(l)}</option>`).join('')}</select>
+        <div class="row row--fill">
+          <button type="button" class="key key--primary" data-action="cal-set" ${reading ? '' : 'disabled'}>${icon('lock', 18)} Fijar</button>
+          ${ui.relBase != null ? `<button type="button" class="key" data-action="cal-clear">${icon('lock-open', 18)} Borrar</button>` : ''}
+        </div>`}
+      ${ui.source === 'camera' ? `<p class="t-caption faint hx-num">sensor: ${s ? `t=${s.t.toExponential(2)} s · iso=${s.iso}` : 'no reporta exposureTime/iso'}</p>` : ''}`;
+  }
+
+  function drawManual() {
+    manualEl.innerHTML = `
+      <h2 class="t-heading">${photo?.exif ? 'EXIF incompleto' : 'Foto sin EXIF'}</h2>
+      <p class="t-caption muted">Escribe con qué se tomó la foto para convertirla en lectura absoluta.</p>
+      <div class="manual-grid">
+        <label class="field"><span class="hx-label">f/</span><input class="input hx-num" type="number" inputmode="decimal" step="0.1" value="${ui.manual.N}" data-in="m.N"></label>
+        <label class="field"><span class="hx-label">Tiempo (s)</span><input class="input hx-num" type="number" inputmode="decimal" step="0.0001" value="${ui.manual.t}" data-in="m.t"></label>
+        <label class="field"><span class="hx-label">ISO</span><input class="input hx-num" type="number" inputmode="numeric" value="${ui.manual.iso}" data-in="m.iso"></label>
+      </div>`;
+  }
+
+  main.addEventListener('input', (e) => {
+    const k = e.target.dataset.in;
+    if (!k) return;
+    const v = Number(e.target.value);
+    if (k === 'trim') {
+      ui.trim = v;
+      $('[data-trimv]', main).textContent = `${v > 0 ? '+' : ''}${v.toFixed(1)}`;
+    } else if (k === 'phoneN' && v > 0) ui.phoneN = v;
+    else if (k.startsWith('m.') && v > 0) ui.manual = { ...ui.manual, [k.slice(2)]: v };
+    ema = null;
+    save();
+  });
+
+  // ======================= Rollo activo =======================
+  async function loadRoll() {
+    roll = (await getRoll(settings.get().activeRollId)) || null;
+    if (!alive) return;
+    if (roll && ui.rollApplied !== roll.id) applyRoll(roll);
+    drawRoll();
+  }
+  function applyRoll(r) {
+    const f = matchFilm(r.film);
+    if (f) ui.filmId = f.id;
+    if (r.shotIso) ui.iso = ISO_SCALE[nearestIndex(ISO_SCALE, r.shotIso)];
+    ui.rollApplied = r.id;
+    save();
+    drawRoll();
+    drawTri(true);
+  }
+  function drawRoll() {
+    const el = $('[data-roll]', main);
+    el.hidden = !roll;
+    if (!roll) return;
+    const f = FILMS.find((x) => x.id === ui.filmId);
+    const synced = matchFilm(roll.film)?.id === ui.filmId && ISO_SCALE[nearestIndex(ISO_SCALE, roll.shotIso)] === ui.iso;
+    el.innerHTML = `
+      <div class="panel-head">
+        <div class="truncate"><p class="hx-label">Rollo activo</p>
+          <p class="t-body truncate">${esc(roll.name)} · <span class="hx-num">${esc(roll.film)} @${roll.shotIso}</span></p></div>
+        ${synced ? '' : `<button type="button" class="key" data-action="use-roll">Usar</button>`}
+      </div>
+      ${!matchFilm(roll.film) ? `<p class="t-caption muted">No hay datos de reciprocidad para «${esc(roll.film)}»; se usa ${esc(f?.name || '')}.</p>` : ''}`;
+  }
+  const onSettings = () => loadRoll();
+  const unsub = settings.subscribe(onSettings);
+  changes.addEventListener('change', onSettings);
+
+  // ======================= Diales del triángulo =======================
+  const dialDefs = () => {
+    const sol = solved();
+    return [
+      { key: 'iso', label: 'ISO', scale: ISO_SCALE, value: ui.iso, fmt: String },
+      { key: 'N', label: 'Apertura', scale: F_SCALE, prefix: 'f/', fmt: fmtF, solved: ui.prio === 'S', exact: sol?.N, value: ui.prio === 'S' ? sol?.N ?? ui.N : ui.N },
+      { key: 't', label: 'Tiempo', scale: T_SCALE, fmt: fmtTime, solved: ui.prio === 'A', exact: sol?.t, value: ui.prio === 'A' ? sol?.t ?? ui.t : ui.t },
+      { key: 'comp', label: 'Compensación', scale: COMP_SCALE, value: ui.comp, fmt: (v) => `${fmtStops(v)} EV`, tick: fmtStops },
+    ];
+  };
+  const solved = () => (reading?.ev == null ? null : solve({ ev100: reading.ev, iso: ui.iso, comp: ui.comp, mode: ui.prio, N: ui.N, t: ui.t }));
+
+  function dialHTML(d) {
+    const has = d.solved && d.exact != null && isFinite(d.exact) && d.exact > 0;
+    const idx = nearestIndex(d.scale, has ? d.exact : d.value ?? 0);
+    const tick = d.tick || d.fmt;
+    const off = has ? log2(d.exact / d.scale[idx]) : 0;
+    const shown = has ? d.exact : d.scale[idx];
+    const ticks = [-2, -1, 0, 1, 2].map((k) => d.scale[idx + k]);
+    const pos = Math.max(-2.4, Math.min(2.4, off * 3)) * 20;
+    return `
+      <div class="dial" data-dial="${d.key}" ${d.solved ? 'data-solved' : ''}>
+        <div class="dial-head">
+          <span class="hx-label">${d.label}</span>
+          <span class="t-readout-md hx-num ${d.solved ? 'dial-solved' : ''}">${d.prefix || ''}${d.fmt(shown)}</span>
+          ${has && Math.abs(off) > 0.02 ? `<span class="t-caption muted hx-num">≈ ${d.prefix || ''}${d.fmt(d.scale[idx])}${Math.abs(off) >= 1 / 6 ? ` ${fmtStops(off)}` : ''}</span>` : ''}
+        </div>
+        <div class="dial-row">
+          ${d.solved ? '' : `<button type="button" class="key dial-key" data-step="-1" aria-label="${d.label}: anterior">${icon('chevron-left', 20)}</button>`}
+          <div class="dial-strip" ${d.solved ? '' : `tabindex="0" role="slider" aria-label="${d.label}" aria-valuetext="${esc((d.prefix || '') + d.fmt(d.scale[idx]))}"`}>
+            ${ticks.map((v, i) => `<span class="hx-num ${i === 2 ? 'is-on' : ''}">${v != null ? tick(v) : ''}</span>`).join('')}
+            <i class="dial-mark" style="left:calc(50% + ${pos}%)" aria-hidden="true"></i>
+          </div>
+          ${d.solved ? '' : `<button type="button" class="key dial-key" data-step="1" aria-label="${d.label}: siguiente">${icon('chevron-right', 20)}</button>`}
+        </div>
+      </div>`;
+  }
+
+  function stepDial(key, delta, fromIdx) {
+    const d = dialDefs().find((x) => x.key === key);
+    if (!d || d.solved) return;
+    const i0 = fromIdx ?? nearestIndex(d.scale, d.value ?? 0);
+    const i = Math.max(0, Math.min(d.scale.length - 1, i0 + delta));
+    if (d.scale[i] === ui[key]) return;
+    ui[key] = d.scale[i];
+    save();
+    drawTri(true);
+    if (key === 'iso') drawRoll();
+  }
+
+  tri.addEventListener('keydown', (e) => {
+    const dial = e.target.closest('.dial-strip') && e.target.closest('[data-dial]');
+    if (!dial) return;
+    const k = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[e.key];
+    if (!k) return;
+    e.preventDefault();
+    stepDial(dial.dataset.dial, k);
+    $(`[data-dial="${dial.dataset.dial}"] .dial-strip`, tri)?.focus();
+  });
+  // Arrastre horizontal: un tercio de paso cada 28 px. Escucha en window porque el dial se redibuja.
+  tri.addEventListener('pointerdown', (e) => {
+    const dial = e.target.closest('.dial-strip') && e.target.closest('[data-dial]:not([data-solved])');
+    if (!dial) return;
+    const d = dialDefs().find((x) => x.key === dial.dataset.dial);
+    drag = { key: d.key, x: e.clientX, idx: nearestIndex(d.scale, d.value ?? 0) };
+  });
+  const onMove = (e) => {
+    if (!drag) return;
+    e.preventDefault();
+    stepDial(drag.key, Math.round((drag.x - e.clientX) / 28), drag.idx);
+  };
+  const onUp = () => {
+    drag = null;
+  };
+  window.addEventListener('pointermove', onMove, { passive: false });
+  window.addEventListener('pointerup', onUp);
+  window.addEventListener('pointercancel', onUp);
+
+  function drawTri(force) {
+    const sol = solved();
+    const key = `${ui.prio}|${ui.iso}|${ui.N}|${ui.t}|${ui.comp}|${ui.filmId}|${sol ? Math.round(sol.evs * 30) : '-'}`;
+    if (!force && key === lastTriKey) return;
+    lastTriKey = key;
+    // Conserva el foco del teclado al redibujar.
+    const act = document.activeElement;
+    const focusSel = tri.contains(act)
+      ? act.matches('.dial-strip') ? `[data-dial="${act.closest('[data-dial]').dataset.dial}"] .dial-strip`
+      : act.dataset.step ? `[data-dial="${act.closest('[data-dial]').dataset.dial}"] [data-step="${act.dataset.step}"]`
+      : act.dataset.value ? `[data-segment="prio"] [data-value="${act.dataset.value}"]` : null
+      : null;
+    tri.innerHTML = `
+      <div class="panel-head"><h2 class="t-heading">Triángulo de exposición</h2></div>
+      ${segment('prio', ui.prio, [['A', 'Fijar f/'], ['S', 'Fijar tiempo']])}
+      <div class="divided">${dialDefs().map(dialHTML).join('')}</div>
+      <p class="t-caption muted">${sol ? `EV a ISO ${ui.iso}: <span class="hx-num">${fmtEV(sol.evs)}</span>. El valor en color se calcula; el otro lo fijas tú.` :
+        'Sin lectura todavía: apunta la cámara, sube una foto o calibra el modo relativo.'}</p>
+      ${sol && ui.prio === 'S' && (sol.N < F_SCALE[0] || sol.N > 64) ? '<p class="note note--warn">La apertura necesaria queda fuera de rango: cambia el tiempo o el ISO.</p>' : ''}`;
+    if (focusSel) $(focusSel, tri)?.focus();
+    drawRec(sol ? sol.t : ui.t);
+  }
+
+  // ======================= Reciprocidad =======================
+  function drawRec(tm) {
+    const film = FILMS.find((f) => f.id === ui.filmId) || FILMS[0];
+    const r = reciprocity(film, tm);
+    const active = tm >= 1 && film.model.type !== 'none';
+    const pos = (x) => Math.max(0, Math.min(100, (log2(Math.max(x, 1)) / log2(3600)) * 100));
+    const sel = $('[data-film]', rec);
+    if (sel.value !== film.id) sel.value = film.id;
+    $('[data-rec-body]', rec).innerHTML = `
+      <div class="rec-row">
+        <div><p class="hx-label">Medido</p><p class="t-readout-md hx-num">${fmtTime(tm)}</p></div>
+        <span class="faint" aria-hidden="true">${icon('chevron-right', 20)}</span>
+        <div><p class="hx-label">Exponer</p><p class="t-readout-md hx-num ${active && r.stops > 0.05 ? 'dial-solved' : ''}">${fmtTime(r.tc)}</p></div>
+      </div>
+      <div>
+        <div class="rec-bar"><span style="width:${pos(tm)}%"></span><b style="left:${pos(tm)}%;width:${Math.max(0, pos(r.tc) - pos(tm))}%"></b></div>
+        <div class="rec-scale hx-num t-caption faint"><span>1"</span><span>10"</span><span>1′</span><span>10′</span><span>1h</span></div>
+      </div>
+      <p class="t-caption muted">${active ? `Añade <span class="hx-num">${fmtStops(r.stops)}</span> paso(s).${r.dev ? ` Kodak recomienda <span class="hx-num">${r.dev}%</span> de tiempo de revelado.` : ''}` :
+        'Por debajo de 1 s no hace falta corregir.'}</p>
+      ${film.src ? `<p class="${film.est ? 'note note--warn' : 't-caption faint'}">Fuente: ${esc(film.src)}${film.est ? '. Haz horquillado de +1 paso.' : '.'}</p>` : ''}`;
+  }
+  rec.innerHTML = `
+    <div class="panel-head"><h2 class="t-heading">Reciprocidad</h2>${icon('hourglass', 20)}</div>
+    <select class="input" data-film aria-label="Película">
+      ${FILMS.map((f) => `<option value="${f.id}">${esc(f.name)}${f.iso ? ` · ISO ${f.iso}` : ''}</option>`).join('')}
+    </select>
+    <div class="rec-body" data-rec-body></div>`;
+  rec.addEventListener('change', (e) => {
+    if (!e.target.matches('[data-film]')) return;
+    ui.filmId = e.target.value;
+    const f = FILMS.find((x) => x.id === ui.filmId);
+    if (f?.iso && !roll) ui.iso = f.iso;
+    save();
+    drawRoll();
+    drawTri(true);
+  });
+
+  // ======================= Lectura =======================
+  function drawReadout() {
+    const ev = reading?.ev;
+    const has = ev != null && isFinite(ev);
+    $('[data-ev]', main).textContent = has ? fmtEV(ev) : '––.–';
+    $('[data-lum]', main).textContent = has ? `${fmtLum(luminanceFromEV(ev))} cd/m²` : '—';
+    $('[data-dk]', main).textContent = ui.mode === 'spot' ? 'Zona (vs. promedio)' : 'Δ gris medio';
+    if (reading) {
+      const zone = Math.max(0, Math.min(10, Math.round(5 + reading.zoneDelta)));
+      $('[data-delta]', main).textContent = ui.mode === 'spot' ? `${ZONES[zone]}  ${fmtStops(reading.zoneDelta)}` : `${fmtStops(reading.raw)} EV`;
+    } else $('[data-delta]', main).textContent = '—';
+    let status = 'Esperando imagen';
+    if (reading?.kind === 'abs') status = ui.source === 'photo' ? (photo?.exif && !photo.exif.partial ? 'Absoluta · EXIF' : 'Absoluta · datos manuales') : `Absoluta · sensor ${fmtTime(reading.sensor.t)} ISO ${Math.round(reading.sensor.iso)}`;
+    else if (reading) status = has ? 'Relativa · calibrada' : 'Relativa · sin calibrar';
+    $('[data-status]', main).textContent = status;
+    const clip = $('[data-clip]', main);
+    clip.hidden = !(reading && (reading.clipHi > 0.08 || reading.clipLo > 0.08));
+    if (!clip.hidden) clip.textContent = reading.clipHi > 0.08 ? 'Zona quemada en la imagen: la lectura real es más alta de lo que marca.' : 'Zona en negro puro: la lectura real es más baja de lo que marca.';
+    $('[data-relhint]', main).hidden = !(reading?.kind === 'rel' && !has);
+  }
+
+  function tick(now) {
+    raf = requestAnimationFrame(tick);
+    if (hold || drag || now - lastTick < 120) return;
+    lastTick = now;
+    let px = null;
+    let base = null;
+    let kind = 'rel';
+    let sensor = null;
+    if (ui.source === 'camera' && camState === 'live') {
+      if (video.readyState < 2) return;
+      px = grab(video, video.videoWidth, video.videoHeight, canvas);
+      sensor = sensorExposure(stream?.getVideoTracks()[0]);
+      if (sensor) {
+        base = evFromSettings(ui.phoneN, sensor.t, sensor.iso);
+        kind = 'abs';
+      }
+    } else if (ui.source === 'photo' && photo && img.complete && img.naturalWidth) {
+      px = grab(img, img.naturalWidth, img.naturalHeight, canvas);
+      const e = photo.exif && !photo.exif.partial ? photo.exif : ui.manual;
+      base = evFromSettings(e.N, e.t, e.iso);
+      kind = 'abs';
+    }
+    if (!px) return;
+    const m = meter(px, { mode: ui.mode, spot });
+    if (!m) return;
+    const avg = ui.mode === 'spot' ? meter(px, { mode: 'center', spot }) : m;
+    let ev = null;
+    if (kind === 'abs') ev = base + m.stops + ui.trim;
+    else if (ui.relBase != null) ev = ui.relBase + m.stops;
+    // Suavizado exponencial en vivo: la lectura no baila con el ruido del sensor.
+    ema = ev == null ? null : ema == null || ui.source === 'photo' ? ev : ema + 0.35 * (ev - ema);
+    const prevKind = reading?.kind;
+    reading = { ev: ema, raw: m.stops, kind, sensor, clipHi: m.clipHi, clipLo: m.clipLo, zoneDelta: m.stops - avg.stops };
+    drawReadout();
+    if (ui.mode === 'spot') drawOverlay();
+    drawTri(false);
+    if (!cal.hidden && prevKind !== kind) drawCal();
+  }
+
+  // ======================= Inicio =======================
+  drawTri(true);
+  drawVF();
+  loadRoll();
+  if (ui.source === 'camera') startCam();
+  raf = requestAnimationFrame(tick);
+
+  return () => {
+    alive = false;
+    cancelAnimationFrame(raf);
+    stopCam();
+    if (photo?.url) URL.revokeObjectURL(photo.url);
+    document.removeEventListener('visibilitychange', onVisibility);
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onUp);
+    window.removeEventListener('pointercancel', onUp);
+    changes.removeEventListener('change', onSettings);
+    unsub();
+  };
+}
+
+function formulas() {
+  const f = (t, eq, p) => `<div class="field"><p class="t-body"><strong>${t}</strong></p><p class="formula hx-num t-data">${eq}</p><p>${p}</p></div>`;
+  return `
+    <details class="panel explain">
+      <summary class="t-heading">${icon('sigma', 18)} Fórmulas</summary>
+      ${f('Valor de exposición', 'EV = log₂(N² / t) · EV_ISO = EV₁₀₀ + log₂(ISO/100)', 'Cada +1 EV es la mitad de luz admitida. Fijado el EV de la escena, cualquier par f/–tiempo con el mismo N²/t da la misma exposición.')}
+      ${f('Luminancia de la escena', 'L = K · 2^EV₁₀₀ / 100, K = 12,5 cd/m²', 'K es la constante de calibración de los fotómetros de luz reflejada (ISO 2720). El fotómetro supone que lo medido es gris medio (≈ 18 % de reflectancia).')}
+      ${f('De píxeles a pasos', 'Y = 0,2126 R + 0,7152 G + 0,0722 B (lineal) · Δ = log₂(Y / 0,18)', 'Los píxeles se pasan de sRGB a luz lineal antes de promediar. La ponderada usa un peso gaussiano centrado (σ = ¼ del lado menor); la puntual promedia un círculo de radio 3 % de la diagonal.')}
+      ${f('Lectura absoluta', 'EV_zona = log₂(N_cam² / t_cam) − log₂(ISO_cam/100) + Δ', 'Si se sabe con qué exposición se capturó la imagen (EXIF o metadatos del sensor), el brillo de cada zona respecto al gris medio da su EV real.')}
+      ${f('Fallo de reciprocidad', 'Tc = Tm^p (Ilford) · tablas log–log (Kodak)', 'En exposiciones largas la emulsión pierde sensibilidad. Ilford publica el exponente p por película; Kodak publica tablas a 1, 10 y 100 s, que aquí se interpolan en escala logarítmica.')}
+    </details>`;
+}

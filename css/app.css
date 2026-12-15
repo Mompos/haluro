@@ -642,3 +642,105 @@ button {
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
 }
+
+/* ---------- Medir ---------- */
+.medir { display: grid; gap: var(--space-6); max-width: 1120px; margin: 0 auto; }
+.medir-col { display: grid; gap: var(--space-4); align-content: start; min-width: 0; }
+@media (min-width: 1024px) {
+  .medir { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); }
+}
+.medir-tools { display: grid; gap: var(--space-3); }
+@media (min-width: 640px) {
+  .medir-tools { grid-template-columns: 1fr 1fr; }
+  .medir-tools .row { grid-column: 1 / -1; }
+}
+.file-key { cursor: pointer; }
+.file-key:focus-within { box-shadow: var(--focus-ring); }
+
+/* Visor: la imagen completa (contain) sobre negro; la retícula y el círculo van en SVG. */
+.vf {
+  position: relative;
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: #000000;
+}
+.vf[data-drag] { border-color: var(--signal); border-width: 2px; }
+.vf video,
+.vf img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.vf-tap { position: absolute; inset: 0; cursor: crosshair; }
+.vf-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.vf-grid { stroke: #ffffff; stroke-opacity: 0.14; stroke-width: 0.15; }
+.vf-center { fill: none; stroke: #ffffff; stroke-opacity: 0.75; stroke-width: 0.3; stroke-dasharray: 1 1; }
+.vf-spot { fill: none; stroke: #ffffff; stroke-width: 0.45; }
+.vf-spot--hot circle { stroke: var(--signal); stroke-width: 0.8; stroke-dasharray: 1 0.6; }
+[data-theme='safelight'] .vf-grid,
+[data-theme='safelight'] .vf-center,
+[data-theme='safelight'] .vf-spot { stroke: #ff0000; }
+.vf-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: var(--space-3);
+  padding: var(--space-6);
+  text-align: center;
+  background: var(--surface-100);
+}
+.vf-empty .row { justify-content: center; }
+
+/* Lectura */
+.readout { grid-template-columns: auto minmax(0, 1fr); align-items: end; column-gap: var(--space-6); }
+.readout > .note,
+.readout > p.t-caption { grid-column: 1 / -1; }
+.readout-main sub { font-size: 9px; vertical-align: baseline; }
+.readout-kv { row-gap: var(--space-1); }
+.readout-kv dt,
+.readout-kv dd { padding-bottom: var(--space-1); border-bottom-width: 1px; }
+.readout-kv dd { text-align: right; }
+@media (max-width: 420px) {
+  .readout { grid-template-columns: 1fr; }
+}
+.manual-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); }
+
+/* Diales: tira de la escala con la marca signal; el valor calculado va en signal. */
+.dial { display: grid; gap: var(--space-2); padding: var(--space-3) 0; }
+.dial-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); }
+.dial-head .hx-label { min-width: 7.5rem; }
+.dial-solved { color: var(--signal); }
+.dial-row { display: flex; gap: var(--space-2); align-items: stretch; }
+.dial-key { width: var(--size-hit); padding: 0; flex: none; }
+.dial-strip {
+  position: relative;
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  min-height: var(--size-hit);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-000);
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+}
+[data-solved] .dial-strip { cursor: default; }
+.dial-strip span { display: grid; place-items: center; font-size: 13px; color: var(--ink-faint); white-space: nowrap; overflow: hidden; }
+.dial-strip span.is-on { color: var(--ink); font-weight: 500; }
+.dial-mark { position: absolute; inset: 0 auto; width: 0; }
+.dial-mark::before,
+.dial-mark::after { content: ''; position: absolute; left: -1px; width: 2px; height: 8px; background: var(--signal); }
+.dial-mark::before { top: 0; }
+.dial-mark::after { bottom: 0; }
+
+/* Reciprocidad */
+.rec-body { display: grid; gap: var(--space-3); }
+.rec-row { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: end; gap: var(--space-3); }
+.rec-row > span { padding-bottom: 4px; }
+.rec-bar { position: relative; height: 8px; border: 1px solid var(--line); background: var(--surface-000); overflow: hidden; }
+.rec-bar span { position: absolute; inset: 0 auto 0 0; background: var(--line-strong); }
+.rec-bar b { position: absolute; top: 0; bottom: 0; background: var(--signal); }
+.rec-scale { display: flex; justify-content: space-between; margin-top: var(--space-1); }
+.explain summary { display: flex; align-items: center; gap: var(--space-2); }
+.explain summary svg { color: var(--signal); }

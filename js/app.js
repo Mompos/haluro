@@ -7,12 +7,13 @@ import { destinations, hrefFor, parseHash, routeById, settingsRoute } from './ro
 import { settings } from './store.js';
 import { renderAjustes } from './views/ajustes.js';
 import { renderArchivo } from './views/archivo.js';
+import { renderMedir } from './views/medir.js';
 import { renderPlaceholder } from './views/placeholders.js';
 import { renderRevelar } from './views/revelar.js';
 import * as runner from './revelado-run.js';
 
 const views = {
-  medir: renderPlaceholder('medir'),
+  medir: renderMedir,
   sol: renderPlaceholder('sol'),
   revelar: renderRevelar,
   quimica: renderPlaceholder('quimica'),
