@@ -25,12 +25,14 @@ h2,
 h3,
 p,
 ul,
+ol,
 dl,
 dd {
   margin: 0;
   padding: 0;
 }
-ul {
+ul,
+ol {
   list-style: none;
 }
 a {
@@ -496,6 +498,146 @@ button {
 }
 
 .footer-note { text-align: center; }
+
+/* ---------- Revelar ---------- */
+.key--xl { min-height: 64px; font-size: 17px; padding: 0 var(--space-6); }
+.row--fill > * { flex: 1; }
+.t-readout-xxl { font: 500 clamp(72px, 24vw, 128px)/1 var(--font-mono); letter-spacing: -0.03em; }
+
+/* Avisos dentro de un panel: borde lateral (forma), no solo color. */
+.note { padding: var(--space-2) var(--space-3); border-left: 3px solid var(--line-strong); color: var(--ink-muted); }
+.note--warn { border-left-color: var(--warn); color: var(--ink); }
+
+/* Selector de número con teclas grandes (sin <input type=number> nativo). */
+.stepper {
+  display: grid;
+  grid-template-columns: var(--size-hit) 1fr var(--size-hit);
+  align-items: center;
+  gap: var(--space-2);
+}
+.stepper .key { padding: 0; }
+.stepper output { text-align: center; }
+
+/* Lista de procesos: elegido = marca rellena + borde signal. */
+.proc-list { display: grid; gap: var(--space-2); }
+.proc {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 56px;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  text-align: left;
+}
+.proc:hover { border-color: var(--line-strong); }
+.proc[aria-pressed='true'] { border-color: var(--signal); border-width: 2px; background: var(--surface-200); }
+.proc-main { display: grid; min-width: 0; }
+.proc-mark {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--line-strong);
+  border-radius: var(--radius-full);
+}
+.proc[aria-pressed='true'] .proc-mark { border-color: var(--signal); background: var(--signal); }
+
+/* Plan */
+.plan { list-style: none; border-top-width: 1px; }
+.plan-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0 var(--space-3);
+  padding: var(--space-2) 0;
+  border-bottom-width: 1px;
+}
+.plan-time { text-align: right; }
+.plan-agit { grid-column: 1 / -1; }
+.formula { padding: var(--space-2) var(--space-3); background: var(--surface-200); }
+.explain summary { cursor: pointer; min-height: 32px; }
+.explain p { color: var(--ink-muted); }
+.explain p strong { color: var(--ink); }
+
+/* Editor de etapas */
+.stage-list { list-style: none; display: grid; gap: var(--space-3); }
+.stage-edit { display: grid; gap: var(--space-2); padding: var(--space-3); border-width: 1px; }
+.stage-edit-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.stage-edit-head .input:first-of-type { flex: 1 1 calc(100% - 32px); min-width: 0; }
+.input-time { flex: 1; width: auto; min-width: 88px; text-align: center; }
+.stage-edit-head .icon-btn { width: 40px; }
+.stage-edit-head .icon-btn:disabled { opacity: 0.3; }
+.agit-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: var(--space-2); }
+.field--sm .input { min-height: 40px; }
+.input-unit { display: flex; align-items: center; gap: var(--space-2); }
+/* Sin flechas nativas en los números: grises en safelight. */
+.input[type='number'] { appearance: textfield; -moz-appearance: textfield; }
+.input[type='number']::-webkit-inner-spin-button,
+.input[type='number']::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+
+/* En marcha */
+.run-meta { text-align: center; }
+.stage-strip {
+  list-style: none;
+  display: flex;
+  gap: 2px;
+  overflow-x: auto;
+}
+.stage-strip li {
+  flex: 1 0 72px;
+  display: grid;
+  padding: var(--space-2);
+  border-top: 3px solid var(--line);
+  color: var(--ink-faint);
+}
+.stage-strip li .hx-label { color: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stage-strip li[data-state='done'] { border-top-style: dotted; border-top-color: var(--line-strong); color: var(--ink-muted); }
+.stage-strip li[data-state='now'] { border-top-color: var(--signal); border-top-width: 6px; color: var(--ink); }
+.run-card { gap: var(--space-4); }
+.countdown { text-align: center; padding: var(--space-4) 0; }
+.run-card[data-phase='paused'] .countdown { animation: blink 1.2s steps(2) infinite; }
+@keyframes blink { 50% { opacity: 0.35; } }
+.bar { height: 6px; background: var(--surface-300); }
+.bar span { display: block; height: 100%; width: 0; background: var(--signal); }
+.run-controls { display: grid; gap: var(--space-3); }
+
+/* Indicador de agitación: se distingue por forma (relleno / doble borde), legible en safelight. */
+.agit {
+  display: grid;
+  place-items: center;
+  min-height: 64px;
+  padding: var(--space-3);
+  border: 2px dashed var(--line-strong);
+  font: 600 18px/24px var(--font-sans);
+  text-align: center;
+  color: var(--ink-muted);
+}
+.agit[data-state='on'] {
+  border: 2px solid var(--signal);
+  background: var(--signal);
+  color: var(--on-signal);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.agit[data-state='drain'] {
+  border: 6px double var(--ink);
+  color: var(--ink);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.safelight-key[aria-pressed='true'] { border-color: var(--safelight-red); }
+
+/* Lámpara en el destino Revelar mientras hay un revelado en marcha. */
+.nav-item[data-running]::after {
+  content: '';
+  position: absolute;
+  top: 10px;
+  right: calc(50% - 20px);
+  width: var(--size-lamp);
+  height: var(--size-lamp);
+  border-radius: var(--radius-full);
+  background: var(--signal);
+}
 
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
