@@ -8,11 +8,13 @@ import { settings } from './store.js';
 import { renderAjustes } from './views/ajustes.js';
 import { renderArchivo } from './views/archivo.js';
 import { renderPlaceholder } from './views/placeholders.js';
+import { renderRevelar } from './views/revelar.js';
+import * as runner from './revelado-run.js';
 
 const views = {
   medir: renderPlaceholder('medir'),
   sol: renderPlaceholder('sol'),
-  revelar: renderPlaceholder('revelar'),
+  revelar: renderRevelar,
   quimica: renderPlaceholder('quimica'),
   archivo: renderArchivo,
   ajustes: renderAjustes,
@@ -121,6 +123,17 @@ settings.subscribe((st) => {
   }
 });
 changes.addEventListener('change', showActiveRoll);
+
+// Un revelado en marcha se ve desde cualquier módulo: lámpara en el destino Revelar.
+let lastRunning = null;
+const markRunning = (s) => {
+  const running = !!s && s.phase !== 'finished';
+  if (running === lastRunning) return;
+  lastRunning = running;
+  document.querySelectorAll('.nav-item[data-route="revelar"]').forEach((a) => a.toggleAttribute('data-running', running));
+};
+runner.subscribe(markRunning);
+markRunning(runner.getSession());
 window.addEventListener('hashchange', navigate);
 
 applyTheme(settings.get());

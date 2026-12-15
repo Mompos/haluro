@@ -49,7 +49,8 @@ async function store(name, mode = 'readonly') {
 
 // ---------- Rollos ----------
 // { id, name, film, boxIso, shotIso, format: '135'|'120'|'4x5'|'8x10',
-//   process: 'bn'|'c41'|'e6', status: 'en-camara'|'expuesto'|'revelado', notes, createdAt, updatedAt }
+//   process: 'bn'|'c41'|'e6', status: 'en-camara'|'expuesto'|'revelado', notes, createdAt, updatedAt,
+//   dev?: { process, developer, secs, temp, rollsBefore, at } (lo escribe Revelar al terminar) }
 
 export async function addRoll(roll) {
   const now = Date.now();
@@ -80,6 +81,19 @@ export async function updateRoll(id, patch) {
 export async function deleteRoll(id) {
   await done((await store('rolls', 'readwrite')).delete(id));
   notify('rolls');
+}
+
+// ---------- Clave/valor ----------
+// Datos pequeños de cada módulo (p. ej. 'revelar.procesos', 'revelar.banos').
+
+export async function kvGet(key, fallback = undefined) {
+  const row = await done((await store('kv')).get(key));
+  return row ? row.value : fallback;
+}
+
+export async function kvSet(key, value) {
+  await done((await store('kv', 'readwrite')).put({ key, value }));
+  notify('kv');
 }
 
 // ---------- Copia de seguridad ----------
