@@ -1,0 +1,169 @@
+// Exposímetro: matemática de exposición y reciprocidad (funciones puras, probadas en tests/exposicion.test.mjs).
+// Matemática de exposición. Todo en "pasos" (stops) = log2.
+//
+//   EV (a ISO 100)  = log2(N² / t)
+//   EV a ISO S      = EV100 + log2(S / 100)
+//   Luminancia      L = K · 2^EV100 / 100   (K = 12.5 cd/m², ISO 2720)
+// ─────────────────────────────────────────────────────────────
+
+export const K_METER = 12.5;
+
+export const log2 = (x) => Math.log(x) / Math.LN2;
+
+export const evFromSettings = (N, t, iso = 100) => log2((N * N) / t) - log2(iso / 100);
+
+export const luminanceFromEV = (ev100) => (K_METER * 2 ** ev100) / 100;
+
+// Escala de tercios de paso. Valores "marcados" como en cámaras reales.
+export const ISO_SCALE = [
+  6, 8, 10, 12, 16, 20, 25, 32, 40, 50, 64, 80, 100, 125, 160, 200, 250, 320, 400, 500,
+  640, 800, 1000, 1250, 1600, 2000, 2500, 3200, 4000, 5000, 6400,
+];
+
+export const F_SCALE = [
+  1, 1.1, 1.2, 1.4, 1.6, 1.8, 2, 2.2, 2.5, 2.8, 3.2, 3.5, 4, 4.5, 5, 5.6, 6.3, 7.1, 8, 9, 10,
+  11, 13, 14, 16, 18, 20, 22, 25, 29, 32, 36, 40, 45, 51, 57, 64, 90, 128,
+];
+
+// Tiempos en segundos, de 1/8000 a 4 min.
+export const T_SCALE = [
+  1 / 8000, 1 / 6400, 1 / 5000, 1 / 4000, 1 / 3200, 1 / 2500, 1 / 2000, 1 / 1600, 1 / 1250,
+  1 / 1000, 1 / 800, 1 / 640, 1 / 500, 1 / 400, 1 / 320, 1 / 250, 1 / 200, 1 / 160, 1 / 125,
+  1 / 100, 1 / 80, 1 / 60, 1 / 50, 1 / 40, 1 / 30, 1 / 25, 1 / 20, 1 / 15, 1 / 13, 1 / 10,
+  1 / 8, 1 / 6, 1 / 5, 1 / 4, 1 / 3, 1 / 2.5, 1 / 2, 1 / 1.6, 1 / 1.3, 1, 1.3, 1.6, 2, 2.5,
+  3.2, 4, 5, 6, 8, 10, 13, 15, 20, 25, 30, 40, 50, 60, 90, 120, 180, 240,
+];
+
+export function nearestIndex(scale, v) {
+  let best = 0;
+  let bd = Infinity;
+  const linear = scale[0] <= 0;
+  scale.forEach((s, i) => {
+    const d = linear ? Math.abs(s - v) : Math.abs(log2(s / v));
+    if (d < bd) {
+      bd = d;
+      best = i;
+    }
+  });
+  return best;
+}
+
+export function fmtTime(t) {
+  if (!isFinite(t) || t <= 0) return '—';
+  if (t < 0.4) {
+    const d = 1 / t;
+    return `1/${d >= 10 ? Math.round(d) : Math.round(d * 10) / 10}`;
+  }
+  if (t < 60) return `${t < 10 ? Math.round(t * 10) / 10 : Math.round(t)}"`;
+  if (t < 3570) {
+    const r = Math.round(t);
+    const m = Math.floor(r / 60);
+    const s = r - m * 60;
+    return `${m}′${String(s).padStart(2, '0')}"`;
+  }
+  const rm = Math.round(t / 60);
+  const h = Math.floor(rm / 60);
+  const m = rm - h * 60;
+  return `${h}h${String(m).padStart(2, '0')}′`;
+}
+
+export const fmtF = (n) => (n < 10 ? (Math.round(n * 10) / 10).toFixed(1) : String(Math.round(n)));
+
+export const fmtStops = (s) => {
+  const r = Math.round(s * 3) / 3;
+  if (Math.abs(r) < 0.05) return '±0';
+  const sign = r > 0 ? '+' : '−';
+  const a = Math.abs(r);
+  const whole = Math.floor(a + 1e-6);
+  const third = Math.round((a - whole) * 3);
+  const frac = third === 1 ? '⅓' : third === 2 ? '⅔' : '';
+  return `${sign}${whole || !frac ? whole : ''}${frac}`;
+};
+
+// Resolver el triángulo.  2^EVs = N² / t
+//   prioridad apertura:   t = N² / 2^EVs
+//   prioridad velocidad:  N = √(t · 2^EVs)
+export function solve({ ev100, iso, comp, mode, N, t }) {
+  const evs = ev100 + log2(iso / 100) - comp; // comp > 0 = más exposición
+  if (mode === 'A') return { N, t: (N * N) / 2 ** evs, evs };
+  return { N: Math.sqrt(t * 2 ** evs), t, evs };
+}
+
+// ─────────────────────────────────────────────────────────────
+// Fallo de reciprocidad.
+//   power:  Tc = Tm^p (Schwarzschild), aplicado si Tm > 1 s
+//   table:  interpolación log–log entre puntos del fabricante,
+//           extrapolando con la pendiente del último tramo
+// ─────────────────────────────────────────────────────────────
+
+export const FILMS = [
+  { id: 'hp5', name: 'Ilford HP5 Plus', iso: 400, model: { type: 'power', p: 1.31 }, src: 'Ilford, oficial' },
+  { id: 'fp4', name: 'Ilford FP4 Plus', iso: 125, model: { type: 'power', p: 1.26 }, src: 'Ilford, oficial' },
+  { id: 'panf', name: 'Ilford Pan F Plus', iso: 50, model: { type: 'power', p: 1.33 }, src: 'Ilford, oficial' },
+  { id: 'd100', name: 'Ilford Delta 100', iso: 100, model: { type: 'power', p: 1.26 }, src: 'Ilford, oficial' },
+  { id: 'd400', name: 'Ilford Delta 400', iso: 400, model: { type: 'power', p: 1.41 }, src: 'Ilford, oficial' },
+  { id: 'd3200', name: 'Ilford Delta 3200', iso: 3200, model: { type: 'power', p: 1.33 }, src: 'Ilford, oficial' },
+  {
+    id: 'trix', name: 'Kodak Tri-X 400', iso: 400,
+    model: { type: 'table', pts: [[1, 2], [10, 50], [100, 1200]] },
+    dev: [[1, -10], [10, -20], [100, -30]],
+    src: 'Kodak, oficial (tabla)',
+  },
+  {
+    id: 'tmy', name: 'Kodak T-Max 400', iso: 400,
+    model: { type: 'table', pts: [[1, 1.26], [10, 15], [100, 300]] },
+    src: 'Kodak, oficial (tabla)',
+  },
+  {
+    id: 'tmx', name: 'Kodak T-Max 100', iso: 100,
+    model: { type: 'table', pts: [[1, 1.26], [10, 15], [100, 200]] },
+    src: 'Kodak, oficial (tabla)',
+  },
+  { id: 'portra160', name: 'Kodak Portra 160', iso: 160, model: { type: 'power', p: 1.3 }, src: 'Estimación: Kodak no publica datos >1 s', est: true },
+  { id: 'portra400', name: 'Kodak Portra 400', iso: 400, model: { type: 'power', p: 1.3 }, src: 'Estimación: Kodak no publica datos >1 s', est: true },
+  { id: 'portra800', name: 'Kodak Portra 800', iso: 800, model: { type: 'power', p: 1.3 }, src: 'Estimación: Kodak no publica datos >1 s', est: true },
+  { id: 'cs800t', name: 'CineStill 800T', iso: 800, model: { type: 'power', p: 1.3 }, src: 'Guía general de CineStill (Tm^1.3), sin tabla oficial', est: true },
+  { id: 'cs400d', name: 'CineStill 400D', iso: 400, model: { type: 'power', p: 1.3 }, src: 'Guía general de CineStill (Tm^1.3), sin tabla oficial', est: true },
+  { id: 'cs50d', name: 'CineStill 50D', iso: 50, model: { type: 'power', p: 1.3 }, src: 'Guía general de CineStill (Tm^1.3), sin tabla oficial', est: true },
+  { id: 'none', name: 'Sin corrección', iso: null, model: { type: 'none' }, src: '' },
+];
+
+function interpLogLog(pts, x) {
+  const L = pts.map(([a, b]) => [Math.log(a), Math.log(b)]);
+  const lx = Math.log(x);
+  let i = 0;
+  while (i < L.length - 2 && lx > L[i + 1][0]) i++;
+  const [x0, y0] = L[i];
+  const [x1, y1] = L[i + 1];
+  return Math.exp(y0 + ((lx - x0) * (y1 - y0)) / (x1 - x0));
+}
+
+export function reciprocity(film, tm) {
+  const m = film?.model;
+  if (!m || m.type === 'none' || !(tm > 0)) return { tc: tm, stops: 0 };
+  let tc = tm;
+  if (m.type === 'power') tc = tm > 1 ? tm ** m.p : tm;
+  if (m.type === 'table') tc = tm >= 1 ? Math.max(tm, interpLogLog(m.pts, tm)) : tm;
+  let dev = null;
+  if (film.dev && tm >= 1) dev = Math.round(interpLin(film.dev, tm));
+  return { tc, stops: log2(tc / tm), dev };
+}
+
+function interpLin(pts, x) {
+  const lx = Math.log10(x);
+  if (lx <= Math.log10(pts[0][0])) return pts[0][1];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = Math.log10(pts[i][0]);
+    const b = Math.log10(pts[i + 1][0]);
+    if (lx <= b) return pts[i][1] + ((lx - a) * (pts[i + 1][1] - pts[i][1])) / (b - a);
+  }
+  return pts[pts.length - 1][1];
+}
+
+/** Busca la película de un rollo por su nombre ("HP5", "Tri-X 400"…). */
+export function matchFilm(name) {
+  const n = String(name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (!n) return null;
+  const key = (f) => f.name.toLowerCase().replace(/^(ilford|kodak|cinestill)\s*/, '').replace(/plus$/, '').replace(/[^a-z0-9]/g, '');
+  return FILMS.find((f) => f.id !== 'none' && (n.includes(key(f)) || n.includes(f.id))) || null;
+}
