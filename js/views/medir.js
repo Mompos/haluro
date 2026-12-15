@@ -5,8 +5,9 @@ import { $, esc, segment, setSegment } from '../dom.js';
 import { icon } from '../icons.js';
 import { readExif } from '../lib/exif.js';
 import {
-  evFromSettings, F_SCALE, FILMS, fmtF, fmtStops, fmtTime, ISO_SCALE, log2, luminanceFromEV,
-  matchFilm, nearestIndex, reciprocity, solve, T_SCALE,
+  checkKit, DEFAULT_KIT, equivFocal, evFromSettings, F_SCALE, fieldFraction, FILMS, fmtF, fmtStops,
+  fmtTime, formatById, FORMATS, handheldLimit, ISO_SCALE, log2, luminanceFromEV, matchFilm,
+  nearestIndex, rangeScale, reciprocity, solve, T_SCALE,
 } from '../lib/exposicion.js';
 import { grab, meter } from '../lib/medicion.js';
 import { settings } from '../store.js';
@@ -33,6 +34,9 @@ const DEFAULT_UI = {
   t: 1 / 125,
   comp: 0,
   phoneN: 1.8, // apertura del lente del móvil
+  phoneEq: 26, // focal equivalente a 35 mm de la cámara del móvil (la principal suele ser 23–28 mm)
+  kits: [DEFAULT_KIT], // cámaras y lentes analógicos del usuario
+  kitId: DEFAULT_KIT.id,
   trim: 0, // ajuste fino de la lectura absoluta (EV)
   relBase: null, // calibración del modo relativo
   manual: { N: 1.8, t: 0.01, iso: 100 }, // foto sin EXIF
@@ -42,9 +46,11 @@ const DEFAULT_UI = {
 const readUI = () => {
   try {
     const raw = JSON.parse(localStorage.getItem(UI_KEY) || '{}');
-    return { ...DEFAULT_UI, ...raw, manual: { ...DEFAULT_UI.manual, ...raw.manual } };
+    const ui = { ...DEFAULT_UI, ...raw, manual: { ...DEFAULT_UI.manual, ...raw.manual } };
+    ui.kits = Array.isArray(ui.kits) && ui.kits.length ? ui.kits.map((k) => ({ ...DEFAULT_KIT, ...k })) : [{ ...DEFAULT_KIT }];
+    return ui;
   } catch {
-    return { ...DEFAULT_UI };
+    return { ...DEFAULT_UI, kits: [{ ...DEFAULT_KIT }] };
   }
 };
 const writeUI = (ui) => {
@@ -90,7 +96,7 @@ export function renderMedir(main) {
           <video playsinline muted autoplay hidden></video>
           <img alt="Foto medida" hidden>
           <button type="button" class="vf-tap" data-tap hidden aria-label="Tocar la imagen para medir en puntual">
-            <svg class="vf-overlay" viewBox="0 0 100 75" preserveAspectRatio="none" aria-hidden="true"></svg>
+            <svg class="vf-overlay" aria-hidden="true"></svg>
           </button>
           <div class="vf-empty" data-empty></div>
         </div>
@@ -106,7 +112,7 @@ export function renderMedir(main) {
         </div>
         <section class="panel readout" aria-live="off">
           <div class="readout-main">
-            <p class="hx-label">EV<sub>100</sub></p>
+            <p class="hx-label">EV<sub>100</sub> de la escena</p>
             <p class="t-readout-xl hx-num" data-ev>––.–</p>
           </div>
           <dl class="kv readout-kv">
@@ -121,6 +127,7 @@ export function renderMedir(main) {
         <section class="panel" data-manual hidden></section>
       </div>
       <div class="medir-col">
+        <section class="panel" data-kit></section>
         <section class="panel" data-roll hidden></section>
         <section class="panel" data-tri></section>
         <section class="panel" data-rec></section>
@@ -227,21 +234,57 @@ export function renderMedir(main) {
     return { r, x: (r.width - w) / 2, y: (r.height - h) / 2, w, h };
   }
 
-  function drawOverlay() {
-    const grid = [33.33, 66.66].map((x) => `<line x1="${x}" x2="${x}" y1="0" y2="75" class="vf-grid"/>`).join('') +
-      [25, 50].map((y) => `<line y1="${y}" y2="${y}" x1="0" x2="100" class="vf-grid"/>`).join('');
-    let mark;
-    if (ui.mode === 'center') mark = '<circle cx="50" cy="37.5" r="18.75" class="vf-center"/>';
-    else {
-      const m = mediaRect();
-      const sx = m.r.width ? ((m.x + spot.x * m.w) / m.r.width) * 100 : 50;
-      const sy = m.r.height ? ((m.y + spot.y * m.h) / m.r.height) * 75 : 37.5;
-      const hot = reading && (reading.clipHi > 0.08 || reading.clipLo > 0.08);
-      mark = `<g transform="translate(${sx.toFixed(2)} ${sy.toFixed(2)})" class="${hot ? 'vf-spot vf-spot--hot' : 'vf-spot'}">
-        <circle r="3.75"/><line x1="-6" x2="-4.3" y1="0" y2="0"/><line x1="4.3" x2="6" y1="0" y2="0"/></g>`;
-    }
-    overlay.innerHTML = grid + mark;
+  const kit = () => ui.kits.find((k) => k.id === ui.kitId) || ui.kits[0];
+  const phoneEq = () => (ui.source === 'photo' && photo?.exif?.f35) || ui.phoneEq;
+
+  /** Encuadre del lente analógico dentro de la imagen del móvil, como fracción de su ancho y alto. */
+  function frameFrac(mw, mh) {
+    const k = kit();
+    const fmt = formatById(k.format);
+    const kf = fieldFraction(equivFocal(k.focal, k.format), phoneEq());
+    const a = mw >= mh ? fmt.aspect : 1 / fmt.aspect;
+    const d = kf * Math.hypot(mw, mh);
+    let h = d / Math.hypot(1, a);
+    let w = a * h;
+    const fit = Math.min(1, mw / w, mh / h);
+    w *= fit;
+    h *= fit;
+    return { w: w / mw, h: h / mh, wide: kf >= 1 };
   }
+
+  function drawOverlay() {
+    const m = mediaRect();
+    const W = m.r.width;
+    const H = m.r.height;
+    if (!W || !H) return;
+    overlay.setAttribute('viewBox', `0 0 ${W.toFixed(1)} ${H.toFixed(1)}`);
+    const fr = frameFrac(m.w, m.h);
+    const fw = fr.w * m.w;
+    const fh = fr.h * m.h;
+    const fx = m.x + (m.w - fw) / 2;
+    const fy = m.y + (m.h - fh) / 2;
+    const k = kit();
+    const lines = [1, 2].map((i) => `<line x1="${fx + (fw * i) / 3}" x2="${fx + (fw * i) / 3}" y1="${fy}" y2="${fy + fh}" class="vf-grid"/>` +
+      `<line y1="${fy + (fh * i) / 3}" y2="${fy + (fh * i) / 3}" x1="${fx}" x2="${fx + fw}" class="vf-grid"/>`).join('');
+    const mask = fr.wide ? '' : `<path d="M0 0H${W}V${H}H0Z M${fx} ${fy}h${fw}v${fh}h${-fw}Z" fill-rule="evenodd" class="vf-mask"/>`;
+    const frame = `${mask}<rect x="${fx}" y="${fy}" width="${fw}" height="${fh}" class="vf-frame"/>
+      <text x="${fx + 6}" y="${fy + 16}" class="vf-label">${k.focal} mm${fr.wide ? ' · más ancho que el móvil' : ''}</text>`;
+    let mark;
+    if (ui.mode === 'center') mark = `<circle cx="${fx + fw / 2}" cy="${fy + fh / 2}" r="${0.25 * Math.min(fw, fh)}" class="vf-center"/>`;
+    else {
+      const sx = m.x + spot.x * m.w;
+      const sy = m.y + spot.y * m.h;
+      const r = 0.03 * Math.hypot(m.w, m.h);
+      const hot = reading && (reading.clipHi > 0.08 || reading.clipLo > 0.08);
+      mark = `<g transform="translate(${sx.toFixed(1)} ${sy.toFixed(1)})" class="${hot ? 'vf-spot vf-spot--hot' : 'vf-spot'}">
+        <circle r="${r}"/><line x1="${-r * 1.6}" x2="${-r * 1.15}" y1="0" y2="0"/><line x1="${r * 1.15}" x2="${r * 1.6}" y1="0" y2="0"/></g>`;
+    }
+    overlay.innerHTML = lines + frame + mark;
+  }
+  const ro = new ResizeObserver(() => drawOverlay());
+  ro.observe(tapBtn);
+  video.addEventListener('loadedmetadata', () => drawOverlay());
+  img.addEventListener('load', () => drawOverlay());
 
   tapBtn.addEventListener('click', (e) => {
     const m = mediaRect();
@@ -357,7 +400,10 @@ export function renderMedir(main) {
       ${ui.source === 'camera' ? `
         <label class="field"><span class="hx-label">Apertura del lente del móvil</span>
           <input class="input hx-num" type="number" inputmode="decimal" step="0.1" min="0.9" max="4" value="${ui.phoneN}" data-in="phoneN">
-          <span class="t-caption muted">La mayoría: f/1.5 a f/2.2. Solo cuenta si el sensor reporta tiempo e ISO.</span></label>` : ''}
+          <span class="t-caption muted">La mayoría: f/1.5 a f/2.2. Solo cuenta si el sensor reporta tiempo e ISO.</span></label>
+        <label class="field"><span class="hx-label">Focal equivalente del móvil (mm)</span>
+          <input class="input hx-num" type="number" inputmode="numeric" step="1" min="10" max="200" value="${ui.phoneEq}" data-in="phoneEq">
+          <span class="t-caption muted">Sirve para dibujar el encuadre del lente analógico. Cámara principal: 23–28 mm.</span></label>` : ''}
       ${abs ? `
         <label class="field"><span class="hx-label">Ajuste fino · <span class="hx-num" data-trimv>${ui.trim > 0 ? '+' : ''}${ui.trim.toFixed(1)}</span> EV</span>
           <input class="range" type="range" min="-3" max="3" step="0.1" value="${ui.trim}" data-in="trim">
@@ -390,6 +436,10 @@ export function renderMedir(main) {
       ui.trim = v;
       $('[data-trimv]', main).textContent = `${v > 0 ? '+' : ''}${v.toFixed(1)}`;
     } else if (k === 'phoneN' && v > 0) ui.phoneN = v;
+    else if (k === 'phoneEq' && v >= 10) {
+      ui.phoneEq = v;
+      drawOverlay();
+    }
     else if (k.startsWith('m.') && v > 0) ui.manual = { ...ui.manual, [k.slice(2)]: v };
     ema = null;
     save();
@@ -434,8 +484,8 @@ export function renderMedir(main) {
     const sol = solved();
     return [
       { key: 'iso', label: 'ISO', scale: ISO_SCALE, value: ui.iso, fmt: String },
-      { key: 'N', label: 'Apertura', scale: F_SCALE, prefix: 'f/', fmt: fmtF, solved: ui.prio === 'S', exact: sol?.N, value: ui.prio === 'S' ? sol?.N ?? ui.N : ui.N },
-      { key: 't', label: 'Tiempo', scale: T_SCALE, fmt: fmtTime, solved: ui.prio === 'A', exact: sol?.t, value: ui.prio === 'A' ? sol?.t ?? ui.t : ui.t },
+      { key: 'N', label: 'Apertura', scale: rangeScale(F_SCALE, kit().fMax, kit().fMin), prefix: 'f/', fmt: fmtF, solved: ui.prio === 'S', exact: sol?.N, value: ui.prio === 'S' ? sol?.N ?? ui.N : ui.N },
+      { key: 't', label: 'Tiempo', scale: rangeScale(T_SCALE, kit().tFast, kit().tSlow), fmt: fmtTime, solved: ui.prio === 'A', exact: sol?.t, value: ui.prio === 'A' ? sol?.t ?? ui.t : ui.t },
       { key: 'comp', label: 'Compensación', scale: COMP_SCALE, value: ui.comp, fmt: (v) => `${fmtStops(v)} EV`, tick: fmtStops },
     ];
   };
@@ -525,10 +575,115 @@ export function renderMedir(main) {
       <div class="divided">${dialDefs().map(dialHTML).join('')}</div>
       <p class="t-caption muted">${sol ? `EV a ISO ${ui.iso}: <span class="hx-num">${fmtEV(sol.evs)}</span>. El valor en color se calcula; el otro lo fijas tú.` :
         'Sin lectura todavía: apunta la cámara, sube una foto o calibra el modo relativo.'}</p>
-      ${sol && ui.prio === 'S' && (sol.N < F_SCALE[0] || sol.N > 64) ? '<p class="note note--warn">La apertura necesaria queda fuera de rango: cambia el tiempo o el ISO.</p>' : ''}`;
+      ${kitNotes(sol)}`;
     if (focusSel) $(focusSel, tri)?.focus();
     drawRec(sol ? sol.t : ui.t);
   }
+
+  function kitNotes(sol) {
+    const k = kit();
+    const notes = checkKit(sol, k, ui.prio).map((n) => `<p class="note ${n.kind === 'bulb' ? '' : 'note--warn'}">${esc(n.text)}</p>`);
+    const t = sol ? sol.t : ui.t;
+    const lim = handheldLimit(k);
+    if (t > lim * 2 ** (1 / 6)) notes.push(`<p class="note">Más lento que ${fmtTime(lim)} (regla 1/focal para ${k.focal} mm en ${esc(formatById(k.format).name)}): usa trípode o apoyo.</p>`);
+    return notes.join('');
+  }
+
+  // ======================= Equipo =======================
+  const kitEl = $('[data-kit]', main);
+  let editingKit = false;
+  const kitSummary = (k) => `${k.focal} mm · f/${fmtF(k.fMax)}–${fmtF(k.fMin)} · ${fmtTime(k.tFast)}–${fmtTime(k.tSlow)}${k.bulb ? ' + B' : ''}`;
+  const opt = (scale, sel, fmt) => scale.map((v) => `<option value="${v}" ${Math.abs(log2(v / sel)) < 0.05 ? 'selected' : ''}>${fmt(v)}</option>`).join('');
+
+  function drawKit() {
+    const k = kit();
+    kitEl.innerHTML = `
+      <div class="panel-head">
+        <div class="truncate"><p class="hx-label">Cámara y lente</p></div>
+        <div class="row">
+          <button type="button" class="key" data-action="kit-edit" aria-expanded="${editingKit}">${icon('pencil', 18)} ${editingKit ? 'Listo' : 'Editar'}</button>
+          <button type="button" class="key" data-action="kit-new" aria-label="Nuevo equipo">${icon('plus', 18)}</button>
+        </div>
+      </div>
+      ${ui.kits.length > 1 ? `<select class="input" data-kit-pick aria-label="Equipo">${ui.kits.map((x) => `<option value="${esc(x.id)}" ${x.id === k.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select>` : `<p class="t-heading">${esc(k.name)}</p>`}
+      <p class="hx-num t-data muted">${esc(formatById(k.format).name)} · ${kitSummary(k)}</p>
+      ${editingKit ? `
+        <div class="kit-form">
+          <label class="field span-2"><span class="hx-label">Nombre</span><input class="input" data-kf="name" value="${esc(k.name)}" maxlength="40"></label>
+          <label class="field"><span class="hx-label">Formato</span><select class="input" data-kf="format">${FORMATS.map((f) => `<option value="${f.id}" ${f.id === k.format ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}</select></label>
+          <label class="field"><span class="hx-label">Focal (mm)</span><input class="input hx-num" type="number" inputmode="numeric" min="4" max="1200" step="1" data-kf="focal" value="${k.focal}"></label>
+          <label class="field"><span class="hx-label">f/ más abierta</span><select class="input hx-num" data-kf="fMax">${opt(F_SCALE, k.fMax, fmtF)}</select></label>
+          <label class="field"><span class="hx-label">f/ más cerrada</span><select class="input hx-num" data-kf="fMin">${opt(F_SCALE, k.fMin, fmtF)}</select></label>
+          <label class="field"><span class="hx-label">Obturador más rápido</span><select class="input hx-num" data-kf="tFast">${opt(T_SCALE, k.tFast, fmtTime)}</select></label>
+          <label class="field"><span class="hx-label">Obturador más lento</span><select class="input hx-num" data-kf="tSlow">${opt(T_SCALE, k.tSlow, fmtTime)}</select></label>
+          <div class="span-2">${toggleB(k.bulb)}</div>
+          <p class="t-caption muted span-2">Equivale a ${Math.round(equivFocal(k.focal, k.format))} mm en 35 mm. El recuadro del visor muestra lo que ve este lente.</p>
+          ${ui.kits.length > 1 ? `<button type="button" class="key key--danger span-2" data-action="kit-del">${icon('trash', 18)} Borrar este equipo</button>` : ''}
+        </div>` : ''}`;
+  }
+  const toggleB = (on) => `<button type="button" class="toggle" role="switch" data-action="kit-bulb" aria-checked="${on}">
+    <span class="toggle-text"><span class="t-body" style="display:block">Tiene posición B</span><span class="t-caption muted" style="display:block">Para exposiciones más largas que el dial.</span></span>
+    <span class="toggle-state hx-num t-data muted">${on ? 'SÍ' : 'NO'}</span><span class="toggle-track" aria-hidden="true"></span></button>`;
+
+  /** Ajusta f/ y tiempo fijados al rango del equipo. */
+  function clampToKit() {
+    const k = kit();
+    const fs = rangeScale(F_SCALE, k.fMax, k.fMin);
+    const ts = rangeScale(T_SCALE, k.tFast, k.tSlow);
+    ui.N = fs[nearestIndex(fs, ui.N)];
+    ui.t = ts[nearestIndex(ts, ui.t)];
+  }
+  function updateKit(patch) {
+    const k = kit();
+    Object.assign(k, patch);
+    if (k.fMin < k.fMax) [k.fMin, k.fMax] = [k.fMax, k.fMin];
+    if (k.tSlow < k.tFast) [k.tSlow, k.tFast] = [k.tFast, k.tSlow];
+    clampToKit();
+    save();
+    ema = null;
+    drawOverlay();
+    drawTri(true);
+  }
+  kitEl.addEventListener('change', (e) => {
+    if (e.target.matches('[data-kit-pick]')) {
+      ui.kitId = e.target.value;
+      clampToKit();
+      save();
+      drawKit();
+      drawOverlay();
+      drawTri(true);
+      return;
+    }
+    const f = e.target.dataset.kf;
+    if (!f) return;
+    const v = f === 'name' || f === 'format' ? e.target.value : Number(e.target.value);
+    if (f === 'name') updateKit({ name: v.trim() || 'Cámara' });
+    else if (f === 'focal') v > 0 && updateKit({ focal: Math.round(v) });
+    else updateKit({ [f]: v });
+    drawKit();
+  });
+  kitEl.addEventListener('click', (e) => {
+    const a = e.target.closest('[data-action]')?.dataset.action;
+    if (a === 'kit-edit') editingKit = !editingKit;
+    else if (a === 'kit-new') {
+      const id = `kit-${Date.now().toString(36)}`;
+      ui.kits.push({ ...kit(), id, name: `Cámara ${ui.kits.length + 1}` });
+      ui.kitId = id;
+      editingKit = true;
+      save();
+    } else if (a === 'kit-del' && ui.kits.length > 1) {
+      ui.kits = ui.kits.filter((k) => k.id !== ui.kitId);
+      ui.kitId = ui.kits[0].id;
+      editingKit = false;
+      clampToKit();
+      save();
+      drawOverlay();
+      drawTri(true);
+    } else if (a === 'kit-bulb') {
+      updateKit({ bulb: !kit().bulb });
+    } else return;
+    drawKit();
+  });
 
   // ======================= Reciprocidad =======================
   function drawRec(tm) {
@@ -612,9 +767,10 @@ export function renderMedir(main) {
       kind = 'abs';
     }
     if (!px) return;
-    const m = meter(px, { mode: ui.mode, spot });
+    const frame = frameFrac(px.width, px.height);
+    const m = meter(px, { mode: ui.mode, spot, frame });
     if (!m) return;
-    const avg = ui.mode === 'spot' ? meter(px, { mode: 'center', spot }) : m;
+    const avg = ui.mode === 'spot' ? meter(px, { mode: 'center', spot, frame }) : m;
     let ev = null;
     if (kind === 'abs') ev = base + m.stops + ui.trim;
     else if (ui.relBase != null) ev = ui.relBase + m.stops;
@@ -629,6 +785,8 @@ export function renderMedir(main) {
   }
 
   // ======================= Inicio =======================
+  clampToKit();
+  drawKit();
   drawTri(true);
   drawVF();
   loadRoll();
@@ -638,6 +796,7 @@ export function renderMedir(main) {
   return () => {
     alive = false;
     cancelAnimationFrame(raf);
+    ro.disconnect();
     stopCam();
     if (photo?.url) URL.revokeObjectURL(photo.url);
     document.removeEventListener('visibilitychange', onVisibility);

@@ -58,6 +58,7 @@ function parseTiff(v, base) {
   const iso = ex[0x8827] || ex[0x8833] || null;
   if (!t && ex[0x9201] != null) t = 2 ** -ex[0x9201]; // APEX Tv
   if (!N && ex[0x9202] != null) N = Math.sqrt(2 ** ex[0x9202]); // APEX Av
-  if (!t || !N || !iso) return { t, N, iso, partial: true };
-  return { t, N, iso };
+  const f35 = ex[0xa405] || null; // focal equivalente a 35 mm del móvil o cámara que tomó la foto
+  if (!t || !N || !iso) return { t, N, iso, f35, partial: true };
+  return { t, N, iso, f35 };
 }

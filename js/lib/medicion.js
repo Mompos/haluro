@@ -20,11 +20,13 @@ for (let i = 0; i < 256; i++) {
 export const MID_GRAY = 0.18;
 export const SAMPLE_W = 160;
 
-export function meter(imageData, { mode, spot }) {
+// `frame` = fracción de la imagen que cubre el encuadre del lente analógico ({ w, h }, 0–1):
+// la ponderada se concentra en ese encuadre, no en todo el campo del móvil.
+export function meter(imageData, { mode, spot, frame = { w: 1, h: 1 } }) {
   const { data, width: W, height: H } = imageData;
   const cx = mode === 'spot' ? spot.x * W : W / 2;
   const cy = mode === 'spot' ? spot.y * H : H / 2;
-  const sigma = 0.25 * Math.min(W, H);
+  const sigma = Math.max(1, 0.25 * Math.min(frame.w * W, frame.h * H));
   const r = 0.03 * Math.hypot(W, H);
   const r2 = Math.max(r * r, 4);
   const inv2s2 = 1 / (2 * sigma * sigma);

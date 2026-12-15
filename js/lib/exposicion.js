@@ -167,3 +167,88 @@ export function matchFilm(name) {
   const key = (f) => f.name.toLowerCase().replace(/^(ilford|kodak|cinestill)\s*/, '').replace(/plus$/, '').replace(/[^a-z0-9]/g, '');
   return FILMS.find((f) => f.id !== 'none' && (n.includes(key(f)) || n.includes(f.id))) || null;
 }
+
+// ─────────────────────────────────────────────────────────────
+// Equipo analógico. El móvil solo mide la luz de la escena; el resultado se aplica
+// a la cámara y el lente que el usuario va a usar.
+//
+//   Focal equivalente  f_eq = f · 43,27 / diagonal_formato   (43,27 mm = diagonal de 24×36)
+//   Campo relativo     k = f_eq_móvil / f_eq_lente   (el campo visual escala con 1/f)
+//   Trepidación        t_máx a pulso ≈ 1 / f_eq
+// ─────────────────────────────────────────────────────────────
+
+export const FORMATS = [
+  { id: '135', name: '35 mm (24×36)', diag: 43.27, aspect: 3 / 2 },
+  { id: '645', name: '6×4,5', diag: 69.8, aspect: 4 / 3 },
+  { id: '66', name: '6×6', diag: 79.2, aspect: 1 },
+  { id: '67', name: '6×7', diag: 89.6, aspect: 7 / 6 },
+  { id: '45', name: '4×5 in', diag: 150, aspect: 5 / 4 },
+];
+
+export const DEFAULT_KIT = Object.freeze({
+  id: 'kit-1',
+  name: 'Mi cámara',
+  format: '135',
+  focal: 50,
+  fMax: 1.8, // la f/ más abierta (número más bajo)
+  fMin: 22, // la f/ más cerrada
+  tFast: 1 / 1000,
+  tSlow: 1,
+  bulb: true,
+});
+
+export const formatById = (id) => FORMATS.find((f) => f.id === id) || FORMATS[0];
+
+export const equivFocal = (focal, formatId) => (focal * 43.27) / formatById(formatId).diag;
+
+/** Fracción lineal del campo del móvil que ve el lente (1 = igual o más ancho que el móvil). */
+export const fieldFraction = (lensEq, phoneEq) => Math.min(1, phoneEq / lensEq);
+
+/** Velocidad más lenta recomendable a pulso (regla 1/focal equivalente), en segundos. */
+export const handheldLimit = (kit) => 1 / Math.max(1, equivFocal(kit.focal, kit.format));
+
+/** Escala recortada al rango del equipo (con tolerancia de ⅙ de paso en los extremos). */
+export function rangeScale(scale, lo, hi) {
+  const tol = 2 ** (1 / 12);
+  const out = scale.filter((v) => v >= lo / tol && v <= hi * tol);
+  return out.length ? out : scale;
+}
+
+/**
+ * Comprueba la solución del triángulo contra el equipo.
+ * Devuelve avisos con los pasos que faltan o sobran y una alternativa que sí cabe.
+ */
+const snapF = (n) => F_SCALE[nearestIndex(F_SCALE, n)];
+
+export function checkKit(sol, kit, prio) {
+  const out = [];
+  if (!sol) return out;
+  const evs = sol.evs;
+  if (prio === 'A' || prio === 'S') {
+    if (sol.t < kit.tFast / 2 ** (1 / 6)) {
+      const over = log2(kit.tFast / sol.t);
+      const n = Math.sqrt(kit.tFast * 2 ** evs); // apertura que pediría la velocidad más rápida
+      out.push({
+        kind: 'over',
+        stops: over,
+        text: n <= kit.fMin * 2 ** (1 / 6)
+          ? `La cámara no llega a ${fmtTime(sol.t)}: a ${fmtTime(kit.tFast)} cierra a f/${fmtF(snapF(n))}.`
+          : `Sobra luz: ni a ${fmtTime(kit.tFast)} y f/${fmtF(kit.fMin)} alcanza. Usa un filtro ND de ${fmtStops(log2(n / kit.fMin) * 2).replace('+', '')} pasos o un ISO menor.`,
+      });
+    }
+    if (sol.t > kit.tSlow * 2 ** (1 / 6)) {
+      const n = Math.sqrt(kit.tSlow * 2 ** evs); // apertura que pediría la velocidad más lenta marcada
+      if (n >= kit.fMax) out.push({ kind: 'slow', text: `El obturador marca hasta ${fmtTime(kit.tSlow)}: a esa velocidad abre a f/${fmtF(snapF(n))}${kit.bulb ? ', o usa B y cronometra' : ''}.` });
+      else out.push({ kind: kit.bulb ? 'bulb' : 'under', text: kit.bulb ? `Más largo que ${fmtTime(kit.tSlow)}: pon B y cronometra (con la reciprocidad de abajo).` : `Falta luz: ni a f/${fmtF(kit.fMax)} y ${fmtTime(kit.tSlow)} alcanza. Sube el ISO o usa trípode con B.` });
+    }
+  }
+  if (sol.N < kit.fMax / 2 ** (1 / 6)) {
+    const t = (kit.fMax * kit.fMax) / 2 ** evs;
+    out.push({ kind: 'under', stops: log2(kit.fMax / sol.N) * 2, text: `El lente abre hasta f/${fmtF(kit.fMax)}: a f/${fmtF(kit.fMax)} necesitas ${fmtTime(t)}.` });
+  }
+  if (sol.N > kit.fMin * 2 ** (1 / 6)) {
+    const t = (kit.fMin * kit.fMin) / 2 ** evs;
+    out.push({ kind: 'over', stops: log2(sol.N / kit.fMin) * 2, text: `El lente cierra hasta f/${fmtF(kit.fMin)}: a f/${fmtF(kit.fMin)} necesitas ${fmtTime(t)}.` });
+  }
+  return out;
+}
