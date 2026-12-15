@@ -19,7 +19,7 @@ test('cada archivo listado existe', () => {
 });
 
 test('todos los archivos de la app están en la caché', () => {
-  const app = ['css', 'js', 'fonts', 'icons']
+  const app = ['css', 'js', 'fonts', 'icons', 'data']
     .flatMap((d) => walk(join(root, d)))
     .filter((f) => !f.endsWith('.txt'));
   for (const f of [...app, 'index.html', 'manifest.webmanifest']) {

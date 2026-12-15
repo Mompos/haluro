@@ -42,6 +42,12 @@ export const TEMP_MODELS = {
     range: [18, 24],
     factor: (t) => logInterp(KODAK_POINTS, t),
   },
+  tabla: {
+    label: 'Tabla',
+    hint: 'Tabla tiempo/temperatura del propio revelador (p. ej. STANDARD).',
+    range: null, // sale de los puntos de la tabla
+    factor: (t, points) => (points?.length > 1 ? logInterp(points, t) : 1),
+  },
   none: {
     label: 'Sin compensar',
     hint: 'Proceso a temperatura fija (C-41, E-6, stand).',
@@ -60,14 +66,24 @@ function logInterp(points, x) {
   return Math.exp(Math.log(y0) + k * (Math.log(y1) - Math.log(y0)));
 }
 
-export function tempFactor(model, temp) {
+/**
+ * Factor de tiempo a la temperatura `temp` respecto a 20 °C.
+ * `points` (solo modelo 'tabla'): [[°C, razón respecto a 20 °C], …].
+ */
+export function tempFactor(model, temp, points) {
   const m = TEMP_MODELS[model] ?? TEMP_MODELS.none;
-  return Number.isFinite(temp) ? m.factor(temp) : 1;
+  return Number.isFinite(temp) ? m.factor(temp, points) : 1;
+}
+
+/** Zona publicada por el fabricante: [mín, máx] en °C, o null. */
+export function tempRange(model, points) {
+  if (model === 'tabla') return points?.length > 1 ? [points[0][0], points[points.length - 1][0]] : null;
+  return TEMP_MODELS[model]?.range ?? null;
 }
 
 /** ¿La temperatura queda fuera de la zona que publica el fabricante? */
-export function tempOutOfRange(model, temp) {
-  const r = TEMP_MODELS[model]?.range;
+export function tempOutOfRange(model, temp, points) {
+  const r = tempRange(model, points);
   return !!r && (temp < r[0] || temp > r[1]);
 }
 
@@ -90,7 +106,7 @@ export const round5 = (s) => Math.max(0, Math.round(s / 5) * 5);
  * y el desglose de la fórmula de cada una.
  */
 export function planProcess(proc, { temp = BASE_TEMP, rollsDone = 0 } = {}) {
-  const fT = tempFactor(proc.tempModel, temp);
+  const fT = tempFactor(proc.tempModel, temp, proc.tempPoints);
   const fA = exhaustionFactor(proc.reuse, rollsDone);
   return proc.stages.map((st) => {
     const comp = !!st.comp;
