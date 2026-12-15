@@ -270,3 +270,71 @@ export function parseCoords(text) {
   if (!(Math.abs(lat) <= 90 && Math.abs(lon) <= 180)) return null;
   return { lat, lon };
 }
+
+// ---------- Vista de cámara (realidad aumentada) ----------
+
+/**
+ * Proyecta una dirección del cielo (azimut y altura, °) sobre la pantalla de la cámara trasera.
+ * o: orientación absoluta { alpha, beta, gamma } (DeviceOrientation, alpha referido al norte).
+ * f: distancia focal en píxeles de pantalla; angle: screen.orientation.angle.
+ * Devuelve { x, y } desde el centro (y hacia abajo) y front: si está delante de la cámara.
+ * Matriz de rotación R = Rz(alpha)·Rx(beta)·Ry(gamma) de la especificación W3C; el vector del cielo
+ * se lleva a ejes del teléfono con la transpuesta, y la cámara mira por −Z.
+ */
+export function project(az, alt, o, f, angle = 0) {
+  const [a, b, g] = [o.alpha * RAD, o.beta * RAD, o.gamma * RAD];
+  const [cA, sA, cB, sB, cG, sG] = [Math.cos(a), Math.sin(a), Math.cos(b), Math.sin(b), Math.cos(g), Math.sin(g)];
+  const ce = Math.cos(alt * RAD);
+  const w = [ce * Math.sin(az * RAD), ce * Math.cos(az * RAD), Math.sin(alt * RAD)]; // este, norte, arriba
+  const R = [
+    [cA * cG - sA * sB * sG, -cB * sA, cG * sA * sB + cA * sG],
+    [cG * sA + cA * sB * sG, cA * cB, sA * sG - cA * cG * sB],
+    [-cB * sG, sB, cB * cG],
+  ];
+  const d = [0, 1, 2].map((i) => R[0][i] * w[0] + R[1][i] * w[1] + R[2][i] * w[2]);
+  const depth = -d[2];
+  const front = depth > 1e-3;
+  const k = front ? f / depth : f / 1e-3;
+  const px = d[0] * k;
+  const py = d[1] * k; // hacia arriba del teléfono
+  const t = angle * RAD;
+  const x = px * Math.cos(t) - py * Math.sin(t);
+  const y = px * Math.sin(t) + py * Math.cos(t);
+  return { x, y: -y, front, dir: [d[0] * Math.cos(t) - d[1] * Math.sin(t), -(d[0] * Math.sin(t) + d[1] * Math.cos(t))] };
+}
+
+/** Distancia focal en píxeles para un objetivo de focal equivalente (mm, formato 36×24) sobre un lado de L px. */
+export const focalPx = (eqMM, longSidePx) => (longSidePx / 2) * (eqMM / 18);
+
+// ---------- Exposición estimada por la altura del sol ----------
+
+/**
+ * EV₁₀₀ de un sujeto con luz frontal y cielo despejado según la altura aparente del sol.
+ * Curva empírica alrededor de la regla del 16 (EV 15 con el sol alto) que cae en la hora dorada
+ * y el crepúsculo. Estimación: ±1 paso. Debajo de −6° devuelve null (mejor medir).
+ */
+const EV_CURVE = [[-6, 5], [-4, 7], [-2, 9], [0, 10.5], [2, 11.5], [5, 12.5], [10, 13.3], [20, 14.3], [30, 14.7], [40, 15]];
+export function sunEV(altApp) {
+  if (altApp < EV_CURVE[0][0]) return null;
+  if (altApp >= 40) return 15;
+  for (let i = 1; i < EV_CURVE.length; i++) {
+    const [a1, e1] = EV_CURVE[i];
+    if (altApp <= a1) {
+      const [a0, e0] = EV_CURVE[i - 1];
+      return e0 + ((altApp - a0) / (a1 - a0)) * (e1 - e0);
+    }
+  }
+  return 15;
+}
+
+/** Corrección (pasos de EV) por cielo: tabla clásica de la regla del 16. */
+export const SKY = [
+  ['clear', 'Despejado', 0],
+  ['haze', 'Bruma', -1],
+  ['bright', 'Nublado claro', -2],
+  ['overcast', 'Nublado', -3],
+  ['heavy', 'Muy cubierto', -4],
+];
+
+/** Corrección por dirección de la luz sobre el sujeto (abrir en contraluz para la cara en sombra). */
+export const LIGHT_COMP = { frontal: 0, 'tres-cuartos': 0, lateral: -0.5, 'contra-lat': -1, contra: -1.5, cenital: 0, sombra: -3 };

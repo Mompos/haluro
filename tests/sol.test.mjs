@@ -109,3 +109,27 @@ test('coordenadas escritas', () => {
   assert.equal(parseCoords('100, 20'), null);
   assert.equal(parseCoords('hola'), null);
 });
+
+test('proyección de la vista de cámara', async () => {
+  const { project, sunEV, focalPx } = await import('../js/lib/sol.js');
+  const up = { alpha: 0, beta: 90, gamma: 0 }; // vertical, cámara al norte
+  const c = project(0, 0, up, 1000);
+  assert.ok(c.front);
+  near(c.x, 0, 1e-6, 'centro x');
+  near(c.y, 0, 1e-6, 'centro y');
+  const hi = project(0, 10, up, 1000);
+  near(hi.y, -1000 * Math.tan((10 * Math.PI) / 180), 1e-6, '10° arriba');
+  const east = project(10, 0, up, 1000);
+  near(east.x, 1000 * Math.tan((10 * Math.PI) / 180), 1e-6, '10° a la derecha');
+  assert.equal(project(180, 0, up, 1000).front, false);
+  // Apaisado (pantalla girada 90°): lo que está arriba en el cielo sigue arriba en pantalla.
+  // Girado 90° a la izquierda (borde derecho arriba), cámara al oeste.
+  const l = project(270, 10, { alpha: 180, beta: 0, gamma: -90 }, 1000, 90);
+  assert.ok(l.front);
+  near(l.y, -1000 * Math.tan((10 * Math.PI) / 180), 1e-6, 'apaisado: arriba');
+  near(l.x, 0, 1e-6, 'apaisado: centro');
+  assert.equal(focalPx(18, 1000), 500);
+  assert.equal(sunEV(50), 15);
+  near(sunEV(1), 11, 1e-9, 'interpolación');
+  assert.equal(sunEV(-10), null);
+});

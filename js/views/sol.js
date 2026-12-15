@@ -1,12 +1,18 @@
 // Sol: brújula solar con la ubicación (GPS o manual), el magnetómetro del teléfono y la línea
 // de tiempo del día. Fórmulas en ../lib/sol.js.
-import { $, $$, esc, segment, setSegment } from '../dom.js';
+import { changes, getRoll } from '../db.js';
+import { $, esc, segment, setSegment, setToggle, toggle } from '../dom.js';
 import { icon } from '../icons.js';
+import { fmtF, fmtTime, nearestIndex, T_SCALE } from '../lib/exposicion.js';
+import { moonIllumination, moonPosition, moonTimes, nextPhase, phaseName } from '../lib/luna.js';
 import {
   addDays, angleDiff, cardinal, clock, dayInfo, dayStart, fmtOffset, H, headingFrom, isoDate, lightType,
-  nauticalOffset, parseCoords, phaseOf, PHASES, shadow, smoothAngle, sunPosition, tzOffset,
+  LIGHT_COMP, nauticalOffset, parseCoords, phaseOf, PHASES, shadow, SKY, smoothAngle, sunEV, sunPosition, tzOffset,
 } from '../lib/sol.js';
+import { buildICS, KINDS, onNext, readAvisos, schedule, upcoming, writeAvisos } from '../sol-avisos.js';
+import { settings } from '../store.js';
 import { keepAwake } from '../wakelock.js';
+import { openAR } from './sol-ar.js';
 
 const UI_KEY = 'haluro.sol.ui';
 const MIN = 60000;
@@ -19,6 +25,18 @@ const DEFAULT_UI = {
   mode: hasOrientation && touchDevice ? 'sensor' : 'north', // sensor · manual · north
   manualHeading: 0,
   offset: 0, // corrección de la brújula (declinación magnética + calibración), en grados
+  places: [], // lugares guardados para planificar: { name, lat, lon }
+  eq: null, // focal equivalente del móvil para la vista de cámara (mm); null = la de Medir o 26
+  sky: 'clear', // cielo para la exposición sugerida
+  subj: 'auto', // luz sobre el sujeto: auto (según la brújula) · frontal · lateral · contra · sombra
+};
+
+const medirUI = () => {
+  try {
+    return JSON.parse(localStorage.getItem('haluro.medir.ui') || '{}');
+  } catch {
+    return {};
+  }
 };
 
 const readUI = () => {
@@ -74,6 +92,9 @@ export function renderSol(main) {
   let geoMsg = '';
   let alive = true;
   let calOpen = false;
+  let orient = null; // orientación absoluta para la vista de cámara
+  let roll = null; // rollo activo (ISO para la exposición sugerida)
+  let closeAR = null;
 
   main.innerHTML = `
     <div class="sol">
@@ -97,13 +118,17 @@ export function renderSol(main) {
           </div>
           ${segment('mode', ui.mode, [['sensor', 'Brújula'], ['manual', 'Manual'], ['north', 'Norte arriba']])}
           <div data-modebox></div>
+          <button type="button" class="key key--block" data-ar>${icon('camera', 18)} Vista de cámara</button>
         </section>
         <section class="panel" data-cal hidden></section>
+        <section class="panel" data-expo></section>
       </div>
       <div class="sol-col">
         <section class="panel" data-time></section>
         <section class="panel" data-events></section>
+        <section class="panel" data-moon></section>
         <section class="panel" data-loc></section>
+        <section class="panel" data-avisos></section>
         ${formulas()}
       </div>
     </div>`;
@@ -117,6 +142,10 @@ export function renderSol(main) {
   const calEl = $('[data-cal]', main);
   const modeBox = $('[data-modebox]', main);
   const noLoc = $('[data-noloc]', main);
+  const expoEl = $('[data-expo]', main);
+  const moonEl = $('[data-moon]', main);
+  const avisosEl = $('[data-avisos]', main);
+  let moonDay = null; // { key, times, alts }
 
   // ======================= Cálculo =======================
   const window_ = () => {
@@ -203,6 +232,11 @@ export function renderSol(main) {
       parts.push(`<line class="sky-shadow" x1="0" y1="0" x2="${f1(x)}" y2="${f1(y)}"/>`);
       if (sh.ratio > 4) parts.push(`<circle class="sky-shadow-end" cx="${f1(x)}" cy="${f1(y)}" r="2.5"/>`);
     }
+    const mo = moonPosition(selMs, ui.loc.lat, ui.loc.lon);
+    if (mo.alt > 0) {
+      const [x, y] = pt(mo.az, skyR(mo.alt));
+      parts.push(`<circle class="sky-moon" cx="${f1(x)}" cy="${f1(y)}" r="5"/>`);
+    }
     if (s.altApp > 0) {
       const [x, y] = pt(s.az, skyR(s.altApp));
       parts.push(`<line class="sky-ray" x1="0" y1="0" x2="${f1(x)}" y2="${f1(y)}"/>`);
@@ -259,7 +293,15 @@ export function renderSol(main) {
     head.textContent = `${who} ${deg(h)} ${cardinal(h)} · sol ${Math.abs(Math.round(rel))}° a la ${rel >= 0 ? 'derecha' : 'izquierda'}`;
     const lt = lightType(h, s.az, s.altApp);
     light.textContent = lt ? lt.text : 'El sol está bajo el horizonte.';
+    if (ui.subj === 'auto') {
+      const k = lt?.kind ?? null;
+      if (k !== lastLightKind) {
+        lastLightKind = k;
+        drawExpo();
+      }
+    }
   }
+  let lastLightKind = null;
 
   function drawRead() {
     const s = sunAt(selMs);
@@ -321,6 +363,7 @@ export function renderSol(main) {
           ${bands.join('')}
           <line class="tl-horizon" x1="0" x2="${TL.w}" y1="${f1(yOf(0))}" y2="${f1(yOf(0))}"/>
           ${ticks.join('')}
+          <polyline class="tl-moon" points="${moonCurve()}"/>
           <polyline class="tl-curve" points="${curve.join(' ')}"/>
           ${nowX != null ? `<line class="tl-now" x1="${f1(nowX)}" x2="${f1(nowX)}" y1="0" y2="${TL.top * 2 + TL.h}"/>` : ''}
           <line class="tl-cursor" data-cursor y1="0" y2="${TL.top * 2 + TL.h}"/>
@@ -334,6 +377,7 @@ export function renderSol(main) {
         <span><i class="tl-key tl-band--dorada"></i>Hora dorada</span>
         <span><i class="tl-key tl-band--dia"></i>Día</span>
         <span><i class="tl-key tl-band--nautico"></i>Crepúsculo</span>
+        <span><i class="tl-key tl-key--moon"></i>Luna</span>
       </div>`;
     placeCursor();
   }
@@ -356,12 +400,17 @@ export function renderSol(main) {
     }
     const now = Date.now();
     const isToday = date === today();
-    const rows = day.events
+    const md = ensureMoon();
+    const all = [
+      ...day.events,
+      ...md.times.events.map((e) => ({ ms: e.ms, h: 'moon', az: e.az, label: e.up ? 'Sale la luna' : 'Se pone la luna' })),
+    ].sort((a, b) => a.ms - b.ms);
+    const rows = all
       .map((e) => {
         const key = e.h === H.horizon || e.h == null;
         const past = isToday && e.ms < now;
-        const extra = e.h === H.horizon ? `${deg(e.az)} ${cardinal(e.az)}` : e.h == null ? `${n1(e.alt)}° alt.` : '';
-        return `<li class="ev${key ? ' ev--key' : ''}${past ? ' ev--past' : ''}" data-ms="${Math.round(e.ms)}">
+        const extra = e.h === H.horizon || e.h === 'moon' ? `${deg(e.az)} ${cardinal(e.az)}` : e.h == null ? `${n1(e.alt)}° alt.` : '';
+        return `<li class="ev${key ? ' ev--key' : ''}${e.h === 'moon' ? ' ev--moon' : ''}${past ? ' ev--past' : ''}" data-ms="${Math.round(e.ms)}">
           <button type="button" class="ev-btn">
             <span class="hx-num t-data ev-time">${clock(e.ms, ui.tz)}</span>
             <span class="ev-label">${esc(e.label)}</span>
@@ -373,7 +422,7 @@ export function renderSol(main) {
       ? `<p class="note note--warn">${day.polar === 'dia' ? 'Sol de medianoche: el sol no se pone en todo el día.' : 'Noche polar: el sol no sale en todo el día.'}</p>`
       : '';
     eventsEl.innerHTML = `
-      <div class="panel-head"><h2 class="t-heading">El sol hoy</h2>
+      <div class="panel-head"><h2 class="t-heading">${isToday ? 'El sol hoy' : 'El sol ese día'}</h2>
         <span class="t-caption muted hx-num">Luz ${fmtDur(day.daylight)}</span></div>
       ${polar}
       <ol class="ev-list">${rows}</ol>
@@ -394,7 +443,7 @@ export function renderSol(main) {
     const src = l
       ? l.src === 'gps'
         ? `GPS${l.acc ? ` ±${Math.round(l.acc)} m` : ''} · ${new Date(l.ts).toLocaleString('es', { dateStyle: 'short', timeStyle: 'short' })}`
-        : 'Escrita a mano'
+        : l.name || 'Escrita a mano'
       : '';
     locEl.innerHTML = `
       <div class="panel-head"><h2 class="t-heading">Ubicación</h2>${icon('map-pin', 20)}</div>
@@ -411,6 +460,18 @@ export function renderSol(main) {
             value="${l ? `${l.lat.toFixed(4)}, ${l.lon.toFixed(4)}` : ''}"></label>
         <button type="submit" class="key">Fijar</button>
       </form>
+      <div class="places">
+        <p class="hx-label">Lugares guardados</p>
+        ${ui.places.length ? `<ul class="place-list">${ui.places
+          .map(
+            (pl, i) => `<li><button type="button" class="key place-pick" data-place="${i}" aria-pressed="${!!l && Math.abs(pl.lat - l.lat) < 1e-4 && Math.abs(pl.lon - l.lon) < 1e-4}">${icon('map-pin', 16)} <span class="truncate">${esc(pl.name)}</span></button>
+              <button type="button" class="icon-btn" data-delplace="${i}" aria-label="Borrar ${esc(pl.name)}">${icon('trash', 18)}</button></li>`,
+          )
+          .join('')}</ul>` : '<p class="t-caption muted">Guarda lugares para planificar salidas: elige el lugar y la fecha, y mira el sol y la luna de ese día.</p>'}
+        ${l ? `<form class="sol-coords" data-saveplace>
+          <input class="input" name="n" maxlength="40" placeholder="Nombre del lugar" aria-label="Nombre del lugar" required>
+          <button type="submit" class="key">${icon('plus', 18)} Guardar</button></form>` : ''}
+      </div>
       <label class="field"><span class="hx-label">Huso horario</span>
         <select class="input" data-tz>
           <option value="auto" ${ui.tz === 'auto' ? 'selected' : ''}>Dispositivo (${fmtOffset(tzOffset(Date.now(), 'auto'))})</option>
@@ -434,6 +495,7 @@ export function renderSol(main) {
         geo = 'idle';
         ui.loc = { lat: p.coords.latitude, lon: p.coords.longitude, src: 'gps', acc: p.coords.accuracy, ts: Date.now() };
         save();
+        schedule();
         all();
       },
       (e) => {
@@ -473,10 +535,16 @@ export function renderSol(main) {
       h = e.webkitCompassHeading;
       ax = Math.abs(e.beta ?? 0) > 55 ? 'camera' : 'top';
       accuracy = e.webkitCompassAccuracy;
+      if (e.alpha != null) {
+        // alpha de iOS es relativo: se gira hasta que su rumbo coincida con el de la brújula.
+        const rel = headingFrom(e.alpha, e.beta ?? 0, e.gamma ?? 0).heading;
+        orient = { alpha: (e.alpha + rel - h + 720) % 360, beta: e.beta ?? 0, gamma: e.gamma ?? 0 };
+      }
     } else if ((e.absolute || e.type === 'deviceorientationabsolute') && e.alpha != null) {
       const r = headingFrom(e.alpha, e.beta ?? 0, e.gamma ?? 0);
       h = r.axis === 'top' ? r.heading + (screen.orientation?.angle || 0) : r.heading;
       ax = r.axis;
+      orient = { alpha: e.alpha, beta: e.beta ?? 0, gamma: e.gamma ?? 0 };
     }
     if (h == null) return;
     clearTimeout(noAbsTimer);
@@ -534,6 +602,7 @@ export function renderSol(main) {
     clearTimeout(noAbsTimer);
     if (sensor === 'on' || sensor === 'waiting') sensor = 'off';
     smooth = null;
+    orient = null;
     keepAwake(false);
   }
 
@@ -587,6 +656,151 @@ export function renderSol(main) {
       }</p></details>`;
   }
 
+  // ======================= Luna =======================
+  function ensureMoon() {
+    const key = dayKey;
+    if (moonDay?.key === key) return moonDay;
+    const alts = [];
+    for (let ms = day.start; ms <= day.end; ms += 10 * MIN) alts.push(moonPosition(ms, ui.loc.lat, ui.loc.lon).alt);
+    moonDay = { key, alts, times: moonTimes(day.start, day.end, ui.loc.lat, ui.loc.lon) };
+    return moonDay;
+  }
+
+  function moonCurve() {
+    const { alts } = ensureMoon();
+    const n = alts.length - 1;
+    return alts.map((a, i) => `${f1((i / n) * TL.w)},${f1(yOf(a))}`).join(' ');
+  }
+
+  /** Disco de la fase visto desde el hemisferio del lugar (en el sur se invierte). */
+  function moonDisc(phase, size = 44) {
+    const r = 20;
+    const f = (1 - Math.cos(phase * 2 * Math.PI)) / 2;
+    const rx = Math.abs(1 - 2 * f) * r;
+    const sweep = f > 0.5 ? 1 : 0;
+    const waning = phase > 0.5;
+    const flip = waning !== (ui.loc?.lat < 0) ? ' transform="scale(-1,1)"' : '';
+    return `<svg class="moon-disc" width="${size}" height="${size}" viewBox="-22 -22 44 44" aria-hidden="true">
+      <circle r="${r}" class="moon-dark"/>
+      <path class="moon-lit"${flip} d="M0 ${-r} A${r} ${r} 0 0 1 0 ${r} A${f1(rx)} ${r} 0 0 ${sweep} 0 ${-r} Z"/>
+      <circle r="${r}" class="moon-rim"/></svg>`;
+  }
+
+  function drawMoon() {
+    if (!day) return;
+    const md = ensureMoon();
+    const il = moonIllumination(selMs);
+    const full = nextPhase(selMs, 0.5);
+    const nw = nextPhase(selMs, 0);
+    const dayLabel = (ms) => new Date(ms + tzOffset(ms, ui.tz) * MIN).toLocaleDateString('es', { timeZone: 'UTC', weekday: 'short', day: 'numeric', month: 'short' });
+    moonEl.innerHTML = `
+      <div class="panel-head"><h2 class="t-heading">Luna</h2><span class="t-caption muted" data-moonnow></span></div>
+      <div class="moon-row">
+        <span data-moondisc>${moonDisc(il.phase)}</span>
+        <dl class="kv moon-kv">
+          <dt class="muted">Fase</dt><dd class="t-data" data-moonph>${esc(phaseName(il.phase))} · ${Math.round(il.fraction * 100)} %</dd>
+          <dt class="muted">Sale</dt><dd class="hx-num t-data">${md.times.rise ? `${clock(md.times.rise.ms, ui.tz)} · ${deg(md.times.rise.az)} ${cardinal(md.times.rise.az)}` : '—'}</dd>
+          <dt class="muted">Se pone</dt><dd class="hx-num t-data">${md.times.set ? `${clock(md.times.set.ms, ui.tz)} · ${deg(md.times.set.az)} ${cardinal(md.times.set.az)}` : '—'}</dd>
+          <dt class="muted">Próxima llena</dt><dd class="hx-num t-data">${dayLabel(full)} ${clock(full, ui.tz)}</dd>
+          <dt class="muted">Próxima nueva</dt><dd class="hx-num t-data">${dayLabel(nw)} ${clock(nw, ui.tz)}</dd>
+        </dl>
+      </div>
+      <p class="t-caption faint">Luna llena saliendo junto al atardecer: el paisaje aún tiene luz y la luna se ve enorme en el horizonte. Para la luna sola, regla de f/11: f/11 a 1/ISO.</p>`;
+    drawMoonNow();
+  }
+
+  function drawMoonNow() {
+    const el = $('[data-moonnow]', moonEl);
+    if (!el || !ui.loc) return;
+    const m = moonPosition(selMs, ui.loc.lat, ui.loc.lon);
+    el.textContent = m.alt > 0 ? `${clock(selMs, ui.tz)}: ${deg(m.az)} ${cardinal(m.az)}, ${n1(m.alt)}°` : `${clock(selMs, ui.tz)}: bajo el horizonte`;
+  }
+
+  // ======================= Exposición sugerida =======================
+  function isoNow() {
+    if (roll?.shotIso) return { iso: roll.shotIso, from: `rollo ${roll.name}` };
+    const m = medirUI();
+    return m.iso ? { iso: m.iso, from: 'Medir' } : { iso: 400, from: 'por defecto' };
+  }
+
+  function drawExpo() {
+    if (!day || expoEl.hidden) return;
+    const s = sunAt(selMs);
+    const base = sunEV(s.altApp);
+    const sky = SKY.find((k) => k[0] === ui.sky) || SKY[0];
+    const h = heading();
+    const auto = ui.mode !== 'north' && (ui.mode === 'manual' || sensor === 'on') ? lightType(h, s.az, s.altApp) : null;
+    const subj = ui.subj === 'auto' ? auto?.kind ?? 'frontal' : ui.subj;
+    const comp = LIGHT_COMP[subj] ?? 0;
+    const { iso, from } = isoNow();
+    const subjOpts = [['auto', 'Auto'], ['frontal', 'Frontal'], ['lateral', 'Lateral'], ['contra', 'Contraluz'], ['sombra', 'Sombra']];
+    let body;
+    if (base == null) {
+      body = '<p class="note">Es de noche o casi: la luz del cielo ya no sirve como referencia. Mide con Medir (o la regla del f/11 para la luna).</p>';
+    } else {
+      const ev = base + sky[2] + (s.altApp > 0 ? comp : 0);
+      const evs = ev + Math.log2(iso / 100);
+      const pairs = [16, 11, 8, 5.6, 4, 2.8].map((N) => {
+        const t = T_SCALE[nearestIndex(T_SCALE, (N * N) / 2 ** evs)];
+        return `<li><span class="hx-num">f/${fmtF(N)}</span><span class="hx-num">${fmtTime(t)}</span></li>`;
+      });
+      const back = s.altApp > 0 && (subj === 'contra' || subj === 'contra-lat');
+      body = `
+        <div class="expo-main">
+          <div><p class="hx-label">EV<sub>100</sub> estimado</p><p class="t-readout-lg hx-num">${n1(ev)}</p></div>
+          <p class="t-caption muted">ISO ${iso} (${esc(from)}) · ${esc(sky[1].toLowerCase())}${s.altApp > 0 ? ` · luz ${esc(subj.replace('-', ' '))}` : ''}</p>
+        </div>
+        <ul class="expo-pairs">${pairs.join('')}</ul>
+        ${back ? '<p class="note note--warn">Contraluz: ya se abrió el diafragma para la cara en sombra. Usa parasol, cuida el destello y confirma midiendo la sombra con Medir.</p>' : ''}`;
+    }
+    expoEl.innerHTML = `
+      <div class="panel-head"><h2 class="t-heading">Exposición sugerida</h2><a class="key" href="#/medir">${icon('aperture', 18)} Medir</a></div>
+      <label class="field"><span class="hx-label">Cielo</span>${segment('sky', ui.sky, SKY.map(([k, l]) => [k, l]))}</label>
+      <label class="field"><span class="hx-label">Luz sobre el sujeto</span>${segment('subj', ui.subj, subjOpts)}</label>
+      ${body}
+      <p class="t-caption faint">Estimación por la altura del sol (±1 paso), para la hora elegida. Sirve para planificar o como control de la lectura de Medir.</p>`;
+  }
+
+  // ======================= Recordatorios =======================
+  let nextAviso = null;
+  function drawAvisos() {
+    const cfg = readAvisos();
+    const perm = 'Notification' in window ? Notification.permission : 'unsupported';
+    avisosEl.innerHTML = `
+      <div class="panel-head"><h2 class="t-heading">Recordatorios</h2>${icon('sunset', 20)}</div>
+      ${toggle('avisos-on', cfg.on, 'Avisarme antes de la luz', 'Notificación, sonido y vibración')}
+      ${cfg.on ? `<div class="divided">${Object.entries(KINDS)
+        .map(([k, d]) => toggle(`kind-${k}`, !!cfg.kinds[k], d.label))
+        .join('')}</div>
+      <label class="field"><span class="hx-label">Antelación</span>${segment('before', String(cfg.before), [['10', '10 min'], ['20', '20 min'], ['30', '30 min'], ['60', '1 h']])}</label>
+      <p class="t-data hx-num" data-next>${
+        !ui.loc ? 'Falta la ubicación.' : nextAviso ? `Próximo: ${esc(nextAviso.label)} · aviso a las ${clock(nextAviso.at, ui.tz)}${isoDate(nextAviso.at, ui.tz) !== today() ? ' (mañana)' : ''}` : 'Sin avisos próximos.'
+      }</p>
+      ${perm === 'denied' ? '<p class="note note--warn">Las notificaciones están bloqueadas en el navegador: solo sonará con Haluro abierto.</p>' : ''}` : ''}
+      <button type="button" class="key key--block" data-ics ${ui.loc ? '' : 'disabled'}>${icon('download', 18)} Añadir los próximos 7 días al calendario</button>
+      <p class="t-caption faint">Los avisos de la app suenan mientras Haluro está abierto, en cualquier módulo. Para que suenen con la app cerrada, añádelos al calendario del teléfono: cada evento lleva su alarma.</p>`;
+  }
+  const offNext = onNext((n) => {
+    nextAviso = n;
+    const el = $('[data-next]', avisosEl);
+    if (el) drawAvisos();
+  });
+
+  function downloadICS() {
+    const cfg = readAvisos();
+    const kinds = Object.values(cfg.kinds).some(Boolean) ? cfg : { ...cfg, kinds: { goldenAM: true, goldenPM: true, bluePM: true } };
+    const list = upcoming(kinds, ui.loc, ui.tz, Date.now(), 7);
+    const place = `${ui.loc.lat.toFixed(4)}\\, ${ui.loc.lon.toFixed(4)}`;
+    const blob = new Blob([buildICS(list, cfg.before, place)], { type: 'text/calendar' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `haluro-luz-${today()}.ics`;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }
+
   // ======================= Eventos de la interfaz =======================
   function setTime(ms, keepFollow = false) {
     if (!day) return;
@@ -596,6 +810,8 @@ export function renderSol(main) {
     placeCursor();
     drawRead();
     drawSky();
+    drawExpo();
+    drawMoonNow();
   }
 
   function setDate(iso) {
@@ -627,6 +843,8 @@ export function renderSol(main) {
     drawEvents();
     drawRead();
     drawSky();
+    drawMoon();
+    drawExpo();
   }
 
   function all() {
@@ -638,6 +856,8 @@ export function renderSol(main) {
     }
     drawNoLoc();
     drawLoc();
+    drawAvisos();
+    expoEl.hidden = moonEl.hidden = !ui.loc;
     if (!ui.loc) return;
     drawMode();
     timeAll();
@@ -677,6 +897,59 @@ export function renderSol(main) {
     if (e.target.matches('[data-date]')) setDate(e.target.value);
   });
 
+  locEl.addEventListener('click', (e) => {
+    const pick = e.target.closest('[data-place]');
+    if (pick) {
+      const pl = ui.places[Number(pick.dataset.place)];
+      ui.loc = { lat: pl.lat, lon: pl.lon, src: 'manual', ts: Date.now(), name: pl.name };
+      save();
+      schedule();
+      dayKey = '';
+      return all();
+    }
+    const del = e.target.closest('[data-delplace]');
+    if (del) {
+      ui.places = ui.places.filter((_, i) => i !== Number(del.dataset.delplace));
+      save();
+      drawLoc();
+    }
+  });
+
+  expoEl.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-segment] button');
+    if (!b) return;
+    ui[b.closest('[data-segment]').dataset.segment] = b.dataset.value;
+    save();
+    drawExpo();
+  });
+
+  avisosEl.addEventListener('click', async (e) => {
+    if (e.target.closest('[data-ics]')) return downloadICS();
+    const cfg = readAvisos();
+    const tg = e.target.closest('[data-toggle]');
+    if (tg) {
+      const name = tg.dataset.toggle;
+      if (name === 'avisos-on') {
+        cfg.on = !cfg.on;
+        if (cfg.on && 'Notification' in window && Notification.permission === 'default') {
+          try {
+            await Notification.requestPermission();
+          } catch {
+            /* sin permiso */
+          }
+        }
+      } else cfg.kinds[name.slice(5)] = !cfg.kinds[name.slice(5)];
+      writeAvisos(cfg);
+      return drawAvisos();
+    }
+    const b = e.target.closest('[data-segment="before"] button');
+    if (b) {
+      cfg.before = Number(b.dataset.value);
+      writeAvisos(cfg);
+      drawAvisos();
+    }
+  });
+
   eventsEl.addEventListener('click', (e) => {
     const li = e.target.closest('[data-ms]');
     if (li) setTime(Number(li.dataset.ms));
@@ -693,6 +966,24 @@ export function renderSol(main) {
       return drawMode();
     }
     if (e.target.closest('[data-sensor]')) return startSensor();
+    if (e.target.closest('[data-ar]')) {
+      if (ui.mode !== 'sensor') {
+        ui.mode = 'sensor';
+        save();
+        drawMode();
+      }
+      if (sensor !== 'on') startSensor();
+      closeAR = openAR({
+        getOrient: () => orient,
+        getState: () => ({ loc: ui.loc, day, selMs, tz: ui.tz, offset: ui.offset }),
+        eq: () => ui.eq || medirUI().phoneEq || 26,
+        setEq: (v) => {
+          ui.eq = v;
+          save();
+        },
+      });
+      return;
+    }
     const off = e.target.closest('[data-off]');
     if (off) {
       const v = Number(off.dataset.off);
@@ -717,6 +1008,13 @@ export function renderSol(main) {
 
   locEl.addEventListener('submit', (e) => {
     e.preventDefault();
+    if (e.target.matches('[data-saveplace]')) {
+      const name = e.target.elements.n.value.trim();
+      if (!name || !ui.loc) return;
+      ui.places = [...ui.places.filter((p) => p.name !== name), { name, lat: ui.loc.lat, lon: ui.loc.lon }];
+      save();
+      return drawLoc();
+    }
     const c = parseCoords(e.target.elements.c.value);
     if (!c) {
       geo = 'error';
@@ -727,6 +1025,7 @@ export function renderSol(main) {
     geoMsg = '';
     ui.loc = { ...c, src: 'manual', ts: Date.now() };
     save();
+    schedule();
     dayKey = '';
     all();
   });
@@ -734,6 +1033,7 @@ export function renderSol(main) {
     if (!e.target.matches('[data-tz]')) return;
     ui.tz = e.target.value === 'auto' ? 'auto' : Number(e.target.value);
     save();
+    schedule();
     dayKey = '';
     if (!follow) {
       // Conserva el instante elegido y muestra la fecha que le corresponde en el nuevo huso.
@@ -802,6 +1102,14 @@ export function renderSol(main) {
   };
   document.addEventListener('visibilitychange', onVisibility);
 
+  // Rollo activo: su ISO alimenta la exposición sugerida.
+  const loadRoll = async () => {
+    roll = await getRoll(settings.get().activeRollId).catch(() => null);
+    if (alive) drawExpo();
+  };
+  changes.addEventListener('change', loadRoll);
+  loadRoll();
+
   // Inicio: la brújula arranca sola donde no hace falta permiso (Android); en iOS espera un toque.
   all();
   if (ui.mode === 'sensor') startSensor(true);
@@ -814,6 +1122,9 @@ export function renderSol(main) {
 
   return () => {
     alive = false;
+    closeAR?.();
+    offNext();
+    changes.removeEventListener('change', loadRoll);
     clearInterval(tick);
     cancelAnimationFrame(raf);
     stopSensor();

@@ -2,7 +2,7 @@
 // La versión nueva nunca se aplica sola: un temporizador de revelado en marcha no debe recargarse.
 import { html } from './dom.js';
 
-function toast(text, actions) {
+export function toast(text, actions) {
   document.querySelector('.toast')?.remove();
   const el = html(`<div class="toast" role="status"><p class="t-body"></p></div>`).firstElementChild;
   el.querySelector('p').textContent = text;
