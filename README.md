@@ -11,7 +11,7 @@ primera visita, en el teléfono y en el escritorio.
 | Destino | Qué hace | Estado |
 | --- | --- | --- |
 | **Medir** | Exposímetro por cámara, EV, triángulo de exposición, reciprocidad | ✓ |
-| **Sol** | Posición y trayectoria solar, horas doradas/azules, sombras | pendiente |
+| **Sol** | Posición y trayectoria solar, horas doradas/azules, sombras, brújula | listo |
 | **Revelar** | Temporizador multietapa, agitación, compensación por temperatura | pendiente |
 | **Química** | Diluciones y recetario escalable | pendiente |
 | **Archivo** | Rollos (rollo activo compartido), fichas, diagnóstico | rollos ✓ |
