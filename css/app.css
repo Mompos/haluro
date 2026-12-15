@@ -756,3 +756,27 @@ button {
 /* Equipo */
 .kit-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); padding-top: var(--space-3); border-top-width: 1px; }
 .kit-form .span-2 { grid-column: 1 / -1; }
+
+/* Disparo: lo que hay que poner en la cámara. */
+.shot { border-color: var(--signal); border-width: 2px; }
+.shot-main { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-4); }
+.shot-main .t-readout-lg { color: var(--signal); }
+.pairs { display: grid; gap: 2px; max-height: 288px; overflow-y: auto; border-top-width: 1px; padding-top: var(--space-2); }
+.pair {
+  display: grid;
+  grid-template-columns: 4.5rem 6.5rem minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: 44px;
+  padding: 0 var(--space-3);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  text-align: left;
+}
+.pair:hover { background: var(--surface-200); }
+.pair[aria-pressed='true'] { border-color: var(--signal); background: var(--surface-200); }
+.pair[aria-pressed='true'] .pair-n,
+.pair[aria-pressed='true'] .pair-t { font-weight: 500; }
+.pair-tag { color: var(--ink-muted); }
+.vf[data-held] { border-color: var(--signal); border-width: 2px; }

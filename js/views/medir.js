@@ -12,6 +12,7 @@ import {
 import { grab, meter } from '../lib/medicion.js';
 import { settings } from '../store.js';
 import { keepAwake } from '../wakelock.js';
+import { vibrate } from '../feedback.js';
 
 const UI_KEY = 'haluro.medir.ui';
 const COMP_SCALE = Array.from({ length: 19 }, (_, i) => (i - 9) / 3);
@@ -104,7 +105,7 @@ export function renderMedir(main) {
           ${segment('source', ui.source, [['camera', 'Cámara'], ['photo', 'Foto']])}
           ${segment('mode', ui.mode, [['center', 'Ponderada'], ['spot', 'Puntual']])}
           <div class="row row--fill">
-            <button type="button" class="key" data-action="hold" aria-pressed="false">${icon('pause', 18)} <span>Retener</span></button>
+            <button type="button" class="key key--primary" data-action="hold" aria-pressed="false">${icon('camera', 18)} <span>Capturar</span></button>
             <button type="button" class="key" data-action="cal" aria-expanded="false">${icon('sliders-horizontal', 18)} Calibrar</button>
             <label class="key file-key" data-other hidden>${icon('upload', 18)} Otra foto
               <input type="file" accept="image/*" class="sr-only" data-file></label>
@@ -123,6 +124,7 @@ export function renderMedir(main) {
           <p class="note note--warn" data-clip hidden></p>
           <p class="t-caption muted" data-relhint hidden>Este navegador no da la exposición del sensor: solo se miden diferencias (Δ). Pulsa Calibrar y apunta a algo de EV conocido para obtener EV absoluto.</p>
         </section>
+        <section class="panel shot" data-shot></section>
         <section class="panel" data-cal hidden></section>
         <section class="panel" data-manual hidden></section>
       </div>
@@ -343,11 +345,23 @@ export function renderMedir(main) {
     ema = null;
     drawOverlay();
   }
+  // Capturar congela el fotograma (el vídeo se pausa en esa imagen) y fija la lectura.
   function setHold(v) {
     hold = v;
     const b = $('[data-action="hold"]', main);
     b.setAttribute('aria-pressed', String(v));
-    b.innerHTML = `${icon(v ? 'play' : 'pause', 18)} <span>${v ? 'Retenida' : 'Retener'}</span>`;
+    b.classList.toggle('key--primary', !v);
+    b.innerHTML = `${icon(v ? 'rotate-ccw' : 'camera', 18)} <span>${v ? 'Nueva medida' : 'Capturar'}</span>`;
+    if (v) {
+      video.pause();
+      if (reading?.ev != null) vibrate(30);
+      requestAnimationFrame(() => shotEl.scrollIntoView({ block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }));
+    } else {
+      pick = null;
+      if (stream) video.play().catch(() => {});
+    }
+    vf.toggleAttribute('data-held', v);
+    drawShot(true);
   }
 
   main.addEventListener('click', (e) => {
@@ -577,6 +591,7 @@ export function renderMedir(main) {
         'Sin lectura todavía: apunta la cámara, sube una foto o calibra el modo relativo.'}</p>
       ${kitNotes(sol)}`;
     if (focusSel) $(focusSel, tri)?.focus();
+    drawShot(false);
     drawRec(sol ? sol.t : ui.t);
   }
 
@@ -685,6 +700,103 @@ export function renderMedir(main) {
     drawKit();
   });
 
+  // ======================= Disparo: qué poner en la cámara =======================
+  const shotEl = $('[data-shot]', main);
+  let pick = null; // f/ elegida por el usuario en la lista de pares
+  let lastShotKey = '';
+
+  /**
+   * Todos los pares f/ · tiempo que el equipo puede hacer con la luz medida.
+   * Para cada f/ marcada del lente: t = N² / 2^EVs, redondeado a la velocidad marcada más cercana.
+   * Si pasa del dial y hay B, se da el tiempo ya corregido por reciprocidad.
+   */
+  function shotPairs(ev100) {
+    const k = kit();
+    const film = FILMS.find((f) => f.id === ui.filmId) || FILMS[0];
+    const evs = ev100 + log2(ui.iso / 100) - ui.comp;
+    const ts = rangeScale(T_SCALE, k.tFast, k.tSlow);
+    const tol = 2 ** (1 / 6);
+    const out = [];
+    for (const N of rangeScale(F_SCALE, k.fMax, k.fMin)) {
+      const t = (N * N) / 2 ** evs;
+      if (t < k.tFast / tol) continue;
+      if (t > k.tSlow * tol) {
+        if (!k.bulb) continue;
+        out.push({ N, t, set: reciprocity(film, t).tc, bulb: true, err: 0 });
+      } else {
+        const tm = ts[nearestIndex(ts, t)];
+        const r = reciprocity(film, tm);
+        out.push({ N, t, set: r.tc, marked: tm, bulb: false, err: log2(tm / t), recStops: r.stops });
+      }
+    }
+    return out;
+  }
+
+  /** Tres sugerencias: equilibrada (a pulso, cerca de f/8), congelar (la más rápida) y profundidad (la más cerrada a pulso). */
+  function shotPicks(pairs) {
+    const lim = handheldLimit(kit()) * 2 ** (1 / 6);
+    const hand = pairs.filter((p) => !p.bulb && p.set <= lim);
+    const pool = hand.length ? hand : pairs;
+    const freeze = pairs[0];
+    const deep = hand.length ? hand[hand.length - 1] : pairs[pairs.length - 1];
+    const best = pool.reduce((a, p) => (Math.abs(log2(p.N / 8)) < Math.abs(log2(a.N / 8)) ? p : a), pool[0]);
+    return { best, freeze, deep, handheld: hand.length > 0 };
+  }
+
+  const tShow = (p) => (p.bulb ? `B · ${fmtTime(p.set)}` : fmtTime(p.marked));
+
+  function drawShot(force) {
+    const ev = reading?.ev;
+    const k = kit();
+    const key = `${ev == null ? '-' : Math.round(ev * 30)}|${ui.iso}|${ui.comp}|${ui.filmId}|${ui.kitId}|${JSON.stringify(k)}|${pick}|${hold}`;
+    if (!force && key === lastShotKey) return;
+    lastShotKey = key;
+    if (ev == null) {
+      shotEl.innerHTML = `<p class="hx-label">Disparo</p><p class="muted">${reading ? 'Calibra el modo relativo o usa una foto para saber qué poner en la cámara.' : 'Apunta al sujeto y pulsa Capturar.'}</p>`;
+      return;
+    }
+    const pairs = shotPairs(ev);
+    if (!pairs.length) {
+      const notes = checkKit(solve({ ev100: ev, iso: ui.iso, comp: ui.comp, mode: 'A', N: k.fMax, t: 0 }), k, 'A');
+      shotEl.innerHTML = `<p class="hx-label">Disparo ${hold ? '· capturado' : '· en vivo'}</p>
+        <p class="t-heading">Con este equipo no hay combinación posible</p>${notes.map((n) => `<p class="note note--warn">${esc(n.text)}</p>`).join('')}`;
+      return;
+    }
+    const picks = shotPicks(pairs);
+    const chosen = pairs.find((p) => p.N === pick) || picks.best;
+    const tag = (p) => [p === picks.best && 'Equilibrada', p === picks.freeze && 'Congelar movimiento', p === picks.deep && 'Más profundidad'].filter(Boolean);
+    shotEl.innerHTML = `
+      <div class="panel-head">
+        <p class="hx-label">Disparo ${hold ? '· capturado' : '· en vivo'}</p>
+        <p class="hx-num t-caption muted truncate">${esc(k.name)} · ISO ${ui.iso}${ui.comp ? ` · ${fmtStops(ui.comp)} EV` : ''}</p>
+      </div>
+      <div class="shot-main">
+        <div><p class="hx-label">Velocidad</p><p class="t-readout-lg hx-num">${tShow(chosen)}</p></div>
+        <div><p class="hx-label">Diafragma</p><p class="t-readout-lg hx-num">f/${fmtF(chosen.N)}</p></div>
+      </div>
+      ${chosen.bulb ? `<p class="note">Pon B y cronometra ${fmtTime(chosen.set)} (medido ${fmtTime(chosen.t)}, corregido por reciprocidad).</p>` :
+        chosen.recStops > 0.05 ? `<p class="note">Con la reciprocidad, expón ${fmtTime(chosen.set)} en lugar de ${fmtTime(chosen.marked)}.</p>` : ''}
+      ${!picks.handheld ? '<p class="note note--warn">Ninguna combinación es segura a pulso: usa trípode.</p>' : ''}
+      <ul class="pairs" aria-label="Combinaciones equivalentes">
+        ${pairs.map((p) => `<li><button type="button" class="pair" data-pick="${p.N}" aria-pressed="${p === chosen}">
+          <span class="hx-num pair-n">f/${fmtF(p.N)}</span>
+          <span class="hx-num pair-t">${tShow(p)}</span>
+          <span class="t-caption pair-tag">${tag(p).join(' · ')}${Math.abs(p.err) >= 1 / 6 ? `${tag(p).length ? ' · ' : ''}${fmtStops(p.err)}` : ''}</span>
+        </button></li>`).join('')}
+      </ul>`;
+  }
+  shotEl.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-pick]');
+    if (!b) return;
+    pick = Number(b.dataset.pick);
+    // La elección pasa al triángulo: queda fijada esa f/ y se calcula el tiempo.
+    ui.prio = 'A';
+    ui.N = pick;
+    save();
+    drawShot(true);
+    drawTri(true);
+  });
+
   // ======================= Reciprocidad =======================
   function drawRec(tm) {
     const film = FILMS.find((f) => f.id === ui.filmId) || FILMS[0];
@@ -781,6 +893,7 @@ export function renderMedir(main) {
     drawReadout();
     if (ui.mode === 'spot') drawOverlay();
     drawTri(false);
+    drawShot(false);
     if (!cal.hidden && prevKind !== kind) drawCal();
   }
 
