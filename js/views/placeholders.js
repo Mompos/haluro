@@ -4,12 +4,6 @@ import { icon } from '../icons.js';
 import { routeById } from '../routes.js';
 
 const pending = {
-  sol: [
-    'Posición solar por fecha, hora y coordenadas.',
-    'Amanecer, hora dorada, cenit, hora azul y atardecer.',
-    'Dirección y largo de la sombra en tiempo real con la brújula del teléfono.',
-    'Sin magnetómetro: ubicación y orientación manuales.',
-  ],
   quimica: [
     'Diluciones exactas (Rodinal 1+25/1+50/1+100, D-76 1+1, XTOL) por volumen de tanque.',
     'Recetario escalable: Caffenol, MQ, fijadores, viradores, cianotipia, colodión.',

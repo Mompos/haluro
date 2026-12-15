@@ -10,11 +10,12 @@ import { renderArchivo } from './views/archivo.js';
 import { renderMedir } from './views/medir.js';
 import { renderPlaceholder } from './views/placeholders.js';
 import { renderRevelar } from './views/revelar.js';
+import { renderSol } from './views/sol.js';
 import * as runner from './revelado-run.js';
 
 const views = {
   medir: renderMedir,
-  sol: renderPlaceholder('sol'),
+  sol: renderSol,
   revelar: renderRevelar,
   quimica: renderPlaceholder('quimica'),
   archivo: renderArchivo,
