@@ -19,55 +19,79 @@ primera visita, en el teléfono y en el escritorio.
 
 Cada módulo llega en su propio PR.
 
-## Pila
+## Cómo está hecha
 
-- Vite + React 18 + TypeScript
-- Tailwind CSS leyendo los tokens del Design System como variables CSS
-- lucide-react para iconos
-- vite-plugin-pwa (Workbox): todo precacheado, actualización solo cuando el usuario la acepta
-- Dexie (IndexedDB) para los datos; Zustand + localStorage para los ajustes
-- Rutas por hash (`#/revelar`): sin configurar el servidor, sirve desde cualquier subcarpeta
-- Inter y JetBrains Mono empaquetadas localmente (sin Google Fonts: offline real)
+HTML, CSS y JavaScript puro. Sin React, sin npm y sin compilar: lo que está en el repo es
+exactamente lo que corre en el navegador.
 
-## Desarrollo
+- **HTML**: `index.html` es la única página. Cada pantalla se dibuja con JavaScript.
+- **CSS**: `css/tokens.css` (colores y medidas del Design System para los tres temas),
+  `css/app.css` (componentes) y `css/fonts.css` (Inter y JetBrains Mono locales).
+- **JavaScript**: módulos nativos (`<script type="module">`), un archivo por responsabilidad.
+- **Datos**: IndexedDB nativo (`js/db.js`); los ajustes, en localStorage (`js/store.js`).
+- **Offline**: `sw.js` (service worker escrito a mano) guarda todos los archivos en caché.
+- **Rutas** por hash (`#/revelar`): sin configurar el servidor, sirve desde cualquier carpeta.
+- Iconos [Lucide](https://lucide.dev) copiados como SVG en `js/icons.js`.
+
+## Abrirla en tu computador
+
+Los módulos de JavaScript no cargan con doble clic (`file://`); hace falta un servidor local
+cualquiera, desde la carpeta del repo:
 
 ```bash
-npm install
-npm run dev       # servidor de desarrollo
-npm test          # pruebas (Vitest + fake-indexeddb)
-npm run build     # comprobación de tipos + build de producción en dist/
-npm run preview   # sirve dist/ con el service worker activo
+python3 -m http.server 8000      # o: npx serve
+# abre http://localhost:8000
 ```
 
-El service worker solo se registra en `build`/`preview`. Para probar en el teléfono hace falta
-HTTPS (o `localhost`): la cámara, la brújula y la geolocalización lo exigen.
+Para el teléfono hace falta HTTPS (GitHub Pages, por ejemplo): la cámara, la brújula, la
+geolocalización y el modo sin conexión lo exigen.
+
+## Pruebas
+
+```bash
+node --test tests/*.test.mjs
+```
+
+No instalan nada: usan el ejecutor de pruebas que trae Node 22. Comprueban las rutas, los ajustes
+y que `sw.js` tenga en caché todos los archivos de la app.
 
 ## Estructura
 
 ```
-src/
-  app/          rutas (5 destinos + ajustes) y enrutado por hash
-  components/   cabecera, barra/riel de navegación, controles, capa safelight, aviso PWA
-  db/           esquema Dexie y copia de seguridad (exportar/importar JSON)
-  features/     una carpeta por módulo
-  lib/          avisos (vibración, pitido), wake lock
-  state/        ajustes persistentes (tema, atenuación, unidades, rollo activo)
-  styles/       tokens.css (los tres temas) e index.css (clases hx-*)
+index.html              la página
+manifest.webmanifest    nombre, iconos y colores para instalarla
+sw.js                   service worker (lista de archivos en caché y VERSION)
+css/                    tokens.css · app.css · fonts.css
+js/
+  app.js                arranque: cabecera, navegación, tema, rutas
+  routes.js             los 5 destinos + Ajustes
+  store.js              ajustes persistentes (tema, atenuación, unidades, rollo activo)
+  db.js                 IndexedDB: rollos y copia de seguridad
+  dom.js                utilidades de plantillas (escape, segmentos, interruptores)
+  feedback.js           vibración y pitido
+  wakelock.js           pantalla encendida
+  pwa.js                registro del service worker y aviso de actualización
+  icons.js              iconos SVG
+  views/                una pantalla por archivo
+fonts/  icons/          archivos estáticos
+tests/                  pruebas con node:test
 ```
+
+**Al cambiar o añadir un archivo**, súmalo a `ASSETS` en `sw.js` y sube `VERSION`. Si no, el
+teléfono sigue usando la versión vieja guardada. La prueba `tests/sw.test.mjs` avisa si falta alguno.
 
 ## Temas
 
-`<html data-theme="oscuro|claro|safelight">`. Los colores salen de `src/styles/tokens.css`, copia
-de los tokens del Design System Haluro. En **safelight** todos los colores son rojo puro sobre
-negro y una capa negra ajustable (Ajustes → Atenuación) baja aún más el brillo. Los estados
+`<html data-theme="oscuro|claro|safelight">`. En **safelight** todos los colores son rojo puro
+sobre negro, y una capa negra ajustable (Ajustes → Atenuación) baja aún más el brillo. Los estados
 (seleccionado, activo) se marcan siempre con forma (subrayado, barra, relleno, "SÍ/NO"), nunca
-solo con color. Tecla de safelight siempre visible en la cabecera.
+solo con color. La tecla de safelight está siempre visible en la cabecera.
 
 > Ninguna pantalla es 100 % segura para papel: haz una prueba de velado con una tira antes de
 > confiar en el modo safelight.
 
 ## Datos
 
-Todo se guarda en el dispositivo (IndexedDB). Ajustes → Datos permite exportar/importar una copia
-JSON y pedir almacenamiento persistente para que el navegador no la borre.
-Para añadir tablas, cada módulo sube la versión del esquema en `src/db/db.ts`.
+Todo se guarda en el dispositivo (IndexedDB). Ajustes → Datos permite exportar e importar una copia
+JSON y pedir almacenamiento persistente para que el navegador no la borre. Para añadir un almacén,
+sube `DB_VERSION` en `js/db.js` y créalo en `upgrade()`.
