@@ -21,11 +21,20 @@ import {
   TEMP_MODELS,
   tempFactor,
   tempOutOfRange,
+  tempRange,
 } from '../lib/revelado.js';
+import { COL_LABEL, DATA_URL, developers, eiOf, processFromRow, search, timeFor } from '../lib/tiempos.js';
 import * as runner from '../revelado-run.js';
 import { settings } from '../store.js';
 
 const PROCS_KEY = 'revelar.procesos';
+
+// Tabla de tiempos: se carga una vez (el service worker la guarda para usarla sin conexión).
+let tablePromise = null;
+const loadTable = () =>
+  (tablePromise ??= fetch(DATA_URL)
+    .then((r) => (r.ok ? r.json() : null))
+    .catch(() => null));
 const UI_KEY = 'haluro.revelar.ui';
 
 // ---------- Estado de la pantalla de preparación (se recuerda entre visitas) ----------
@@ -102,7 +111,8 @@ export function renderRevelar(main) {
     const done = rollsDone();
     const plan = planProcess(p, { temp, rollsDone: done });
     const model = TEMP_MODELS[p.tempModel] ?? TEMP_MODELS.none;
-    const fT = tempFactor(p.tempModel, temp);
+    const fT = tempFactor(p.tempModel, temp, p.tempPoints);
+    const range = tempRange(p.tempModel, p.tempPoints);
     const fA = exhaustionFactor(p.reuse, done);
     const total = plan.reduce((a, st) => a + st.secs, 0);
     const stops = roll ? pushStops(roll.boxIso, roll.shotIso) : 0;
@@ -119,10 +129,19 @@ export function renderRevelar(main) {
           ${roll ? `<p class="hx-num t-data muted">${esc(roll.film)} · ${esc(roll.format)} · ISO ${roll.boxIso}${
             roll.shotIso !== roll.boxIso ? ` → EI ${roll.shotIso}` : ''} · ${KIND_LABEL[roll.process] ?? esc(roll.process)}</p>
           ${stops ? `<p class="note note--warn">${stops > 0 ? 'Push' : 'Pull'} de ${fmtNum(Math.abs(stops), stops % 1 ? 1 : 0)} paso${
-            Math.abs(stops) === 1 ? '' : 's'}: pon como tiempo base el de tu tabla para EI ${roll.shotIso}, no el nominal.</p>` : ''}
+            Math.abs(stops) === 1 ? '' : 's'}: elige en la tabla el tiempo para EI ${roll.shotIso}, no el del ISO nominal.</p>` : ''}
           ${mismatch ? `<p class="note note--warn">El rollo es ${KIND_LABEL[roll.process]} y el proceso elegido es ${KIND_LABEL[p.kind]}.</p>` : ''}
           ${roll.status === 'revelado' ? '<p class="note">Este rollo ya figura como revelado.</p>' : ''}`
           : '<p class="muted">Al terminar, el rollo activo queda marcado como revelado con tiempo y temperatura.</p>'}
+        </section>
+
+        <section class="panel" data-slot="table">
+          <div><p class="hx-label">Tabla de tiempos</p><h2 class="t-heading">Buscar película</h2></div>
+          <input class="input" type="search" name="tq" placeholder="HP5, Tri-X, Fomapan 400…" autocomplete="off" value="${esc(tq ?? roll?.film ?? '')}">
+          <div data-slot="tdev"></div>
+          ${roll ? `<div class="divided">${toggle('onlyEi', onlyEi, `Solo EI ${roll.shotIso}`, 'Muestra únicamente los tiempos para el EI del rollo activo.')}</div>` : ''}
+          <ul class="tt-list" data-slot="tresults"><li class="muted">Cargando tabla…</li></ul>
+          <p class="t-caption faint">Datos: The Massive Dev Chart (digitaltruth.com) para D-76 y Rodinal; tabla del fabricante para STANDARD. Comprueba siempre con la ficha de tu película.</p>
         </section>
 
         <section class="panel">
@@ -150,8 +169,8 @@ export function renderRevelar(main) {
             ${stepper('batch', ui.batch, 'Rollos en esta tanda')}
             ${p.reuse ? stepper('done', done, 'Rollos ya revelados en este baño') : ''}
           </div>
-          ${p.tempModel !== 'none' && tempOutOfRange(p.tempModel, temp) ? `<p class="note note--warn">Fuera de la zona publicada por ${
-            esc(model.label)} (${showTemp(model.range[0])} a ${showTemp(model.range[1])}): la curva se extrapola. Por debajo de 18 °C los reveladores pierden actividad; por encima de 24 °C aumentan grano y riesgo de velo.</p>` : ''}
+          ${p.tempModel !== 'none' && tempOutOfRange(p.tempModel, temp, p.tempPoints) ? `<p class="note note--warn">Fuera de la zona publicada por ${
+            esc(model.label)} (${showTemp(range[0])} a ${showTemp(range[1])}): la curva se extrapola. Por debajo de 18 °C los reveladores pierden actividad; por encima de 24 °C aumentan grano y riesgo de velo.</p>` : ''}
           ${p.reuse && bathExhausted(p.reuse, done, ui.batch) ? `<p class="note note--warn">El baño pasa de su capacidad (${p.reuse.max} rollos). Conviene renovarlo.</p>` : ''}
           ${p.reuse ? `<div><button type="button" class="key" data-action="new-bath">${icon('rotate-ccw', 18)} Baño nuevo (poner a 0)</button></div>` : ''}
         </section>
@@ -173,6 +192,10 @@ export function renderRevelar(main) {
           ${plan.filter((st) => st.comp).map((st) => `
             <p class="formula hx-num t-data">${esc(st.name)}: ${fmtTime(st.baseSecs)} × ${fmtNum(fT)} (${showTemp(temp)})${
               p.reuse ? ` × ${fmtNum(fA)} (${done} rollo${done === 1 ? '' : 's'})` : ''} = ${fmtTime(st.baseSecs * fT * fA)} ≈ <strong>${fmtTime(st.secs)}</strong></p>`).join('')}
+          ${p.fromTable ? `<p class="note">Tiempo de tabla para ${esc(p.fromTable.format)}${
+            p.fromTable.fallback ? ' (no hay dato para el formato de tu rollo)' : ''}${
+            p.fromTable.range ? `; la tabla da un rango de ${fmtTime(p.fromTable.range[0])} a ${fmtTime(p.fromTable.range[1])} y uso el punto medio` : ''}${
+            p.fromTable.temp && p.fromTable.temp !== BASE_TEMP && !p.tempPoints ? `; publicado a ${showTemp(p.fromTable.temp)} y referido aquí a 20 °C` : ''}.</p>` : ''}
           ${p.source ? `<p class="t-caption faint">Fuente: ${esc(p.source)}</p>` : ''}
         </section>
 
@@ -184,8 +207,75 @@ export function renderRevelar(main) {
           <p><strong>Agotamiento.</strong> Un baño reutilizado tiene menos agente revelador y más bromuro: <span class="hx-num">t = t₀ · (1 + p · ⌊n / s⌋)</span>. CineStill Cs41: p = 2 % por rollo. Kodak D-76 stock sin regenerar: 15 % cada 4 rollos por galón (≈ cada rollo por litro).</p>
           <p><strong>Agitación.</strong> Renueva el revelador junto a la emulsión. Más agitación sube el contraste; agitar poco o nada (reposo) favorece la compensación y la acutancia, pero puede dejar marcas de bromuro.</p>
           <p><strong>Vaciado.</strong> El aviso de vaciado llega unos segundos antes del final: el tiempo de vaciar cuenta como revelado.</p>
+          <p><strong>Tabla.</strong> Si la tabla publica el tiempo a otra temperatura (p. ej. Rodinal a 24 °C), se refiere a 20 °C dividiendo por el factor de esa temperatura; luego se aplica tu temperatura real. Con STANDARD se interpola su propia tabla de 20 a 24 °C.</p>
         </details>
       </div>`;
+    fillTable();
+  }
+
+  // ---------- Tabla de tiempos ----------
+  let table = null;
+  let tq = null; // texto buscado (null = usar la película del rollo)
+  let tdev = '';
+  let onlyEi = true;
+
+  async function fillTable() {
+    table ??= await loadTable();
+    const box = $('[data-slot="tresults"]', main);
+    if (!box) return;
+    if (!table?.rows) {
+      box.innerHTML = '<li class="muted">No se pudo cargar la tabla de tiempos.</li>';
+      return;
+    }
+    const devSlot = $('[data-slot="tdev"]', main);
+    if (devSlot && !devSlot.firstChild) {
+      devSlot.innerHTML = segment('tdev', tdev, [['', 'Todos'], ...developers(table.rows).map((d) => [d, d])]);
+    }
+    showResults();
+  }
+
+  function showResults() {
+    const box = $('[data-slot="tresults"]', main);
+    if (!box || !table?.rows) return;
+    const q = $('input[name="tq"]', main).value;
+    const ei = roll?.shotIso ?? null;
+    const rows = search(table.rows, { q, dev: tdev, ei, onlyEi: !!roll && onlyEi });
+    lastRows = rows;
+    if (!q.trim()) {
+      box.innerHTML = '<li class="muted">Escribe el nombre de la película.</li>';
+      return;
+    }
+    if (!rows.length) {
+      box.innerHTML = `<li class="muted">Sin resultados${roll && onlyEi ? ` para EI ${ei}. Prueba a quitar “Solo EI”.` : '.'}</li>`;
+      return;
+    }
+    const fmt = roll?.format ?? '135';
+    box.innerHTML = rows
+      .map((r, i) => {
+        const tm = timeFor(r, fmt);
+        const match = ei && eiOf(r) === ei;
+        return `<li><button type="button" class="tt-row" data-row="${i}" ${match ? 'data-match' : ''}>
+          <span class="tt-main"><span class="t-body truncate">${esc(r.f)}</span>
+            <span class="hx-num t-caption muted">${esc(r.d)} ${esc(r.dl)} · ${r.ei ? `EI ${esc(r.ei)}` : 'EI nominal'} · ${showTemp(r.c)}${
+              tm?.fallback ? ` · ${COL_LABEL[tm.col]}` : ''}${r.tt ? ' · tabla 20–24 °C' : ''}</span></span>
+          <span class="hx-num t-readout-md">${tm ? fmtTime(tm.secs) : '—'}</span>
+        </button></li>`;
+      })
+      .join('');
+  }
+  let lastRows = [];
+
+  async function useRow(row) {
+    const p = processFromRow(row, roll?.format ?? '135');
+    if (!p) return;
+    procs = procs.filter((x) => x.id !== p.id);
+    procs.unshift(p);
+    ui.procId = p.id;
+    if (p.tempModel !== 'none' && row.c && row.c !== BASE_TEMP && !p.tempPoints) ui.tempC = row.c;
+    writeUI(ui);
+    await saveProcs();
+    render();
+    $('.plan', main)?.closest('.panel')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
   }
 
   // ======================= Editor de proceso =======================
@@ -230,7 +320,7 @@ export function renderRevelar(main) {
           <div class="field"><span class="hx-label">Tipo</span>
             ${segment('kind', p.kind, [['bn', 'B/N'], ['c41', 'C-41'], ['e6', 'E-6'], ['otro', 'Otro']])}</div>
           <div class="field"><span class="hx-label">Curva de temperatura</span>
-            ${segment('tempModel', p.tempModel, [['ilford', 'Ilford'], ['kodak', 'Kodak'], ['none', 'Fija']])}
+            ${segment('tempModel', p.tempModel, [['ilford', 'Ilford'], ['kodak', 'Kodak'], ...(p.tempPoints ? [['tabla', 'Tabla']] : []), ['none', 'Fija']])}
             <span class="t-caption muted" data-slot="model-hint">${esc(TEMP_MODELS[p.tempModel].hint)}</span></div>
           <div class="divided">
             ${toggle('reuse', !!p.reuse, 'Revelador reutilizable', 'Alarga el tiempo según los rollos ya revelados en el baño.')}
@@ -387,8 +477,29 @@ export function renderRevelar(main) {
     } else if (s) update(s);
   }
 
+  main.addEventListener('input', (e) => {
+    if (e.target.name === 'tq') {
+      tq = e.target.value;
+      showResults();
+    }
+  });
+
   main.addEventListener('click', async (e) => {
     const t = e.target;
+    const tt = t.closest('[data-row]');
+    if (tt) return useRow(lastRows[Number(tt.dataset.row)]);
+    const tdevBtn = t.closest('[data-segment="tdev"] button');
+    if (tdevBtn) {
+      tdev = tdevBtn.dataset.value;
+      setSegment(tdevBtn.parentElement, tdev);
+      return showResults();
+    }
+    const eiTg = t.closest('[data-toggle="onlyEi"]');
+    if (eiTg) {
+      onlyEi = !onlyEi;
+      setToggle(eiTg, onlyEi);
+      return showResults();
+    }
     const procBtn = t.closest('[data-proc]');
     if (procBtn) {
       ui.procId = procBtn.dataset.proc;
