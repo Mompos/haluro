@@ -44,6 +44,8 @@ export function registerPWA() {
         else if (firstInstall) toast('Haluro ya funciona sin conexión.', [['Vale', false]]);
       });
     });
+  }).catch(() => {
+    /* entorno que no permite service workers (p. ej. una vista previa embebida): la app sigue funcionando */
   });
 
   // Cuando el usuario acepta la actualización, el nuevo SW toma el control: recargamos una vez.
