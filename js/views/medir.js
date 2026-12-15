@@ -109,6 +109,7 @@ export function renderMedir(main) {
             <button type="button" class="key" data-action="cal" aria-expanded="false">${icon('sliders-horizontal', 18)} Calibrar</button>
             <label class="key file-key" data-other hidden>${icon('upload', 18)} Otra foto
               <input type="file" accept="image/*" class="sr-only" data-file></label>
+            <input type="file" accept="image/*" capture="environment" class="sr-only" data-file data-native tabindex="-1" aria-hidden="true">
           </div>
         </div>
         <section class="panel readout" aria-live="off">
@@ -379,7 +380,15 @@ export function renderMedir(main) {
     }
     const a = e.target.closest('[data-action]')?.dataset.action;
     if (a === 'cam') startCam();
-    if (a === 'hold') setHold(!hold);
+    if (a === 'hold') {
+      // Sin datos del sensor ni calibración, el vídeo en vivo no sabe cuánta luz hay:
+      // Capturar abre la cámara nativa del teléfono, cuya foto trae el EXIF (f/, tiempo, ISO).
+      if (!hold && ui.source === 'camera' && (camState !== 'live' || (reading?.kind === 'rel' && ui.relBase == null))) {
+        $('[data-native]', main).click();
+        return;
+      }
+      setHold(!hold);
+    }
     if (a === 'cal') {
       cal.hidden = !cal.hidden;
       e.target.closest('[data-action]').setAttribute('aria-expanded', String(!cal.hidden));
@@ -748,17 +757,20 @@ export function renderMedir(main) {
   function drawShot(force) {
     const ev = reading?.ev;
     const k = kit();
-    const key = `${ev == null ? '-' : Math.round(ev * 30)}|${ui.iso}|${ui.comp}|${ui.filmId}|${ui.kitId}|${JSON.stringify(k)}|${pick}|${hold}`;
+    const key = `${ev == null ? '-' : Math.round(ev * 30)}|${ui.iso}|${ui.comp}|${ui.filmId}|${ui.kitId}|${JSON.stringify(k)}|${pick}|${hold}|${ui.source}|${reading ? reading.kind : 0}`;
+    const state = hold ? '· capturado' : ui.source === 'photo' ? '· foto' : '· en vivo';
     if (!force && key === lastShotKey) return;
     lastShotKey = key;
     if (ev == null) {
-      shotEl.innerHTML = `<p class="hx-label">Disparo</p><p class="muted">${reading ? 'Calibra el modo relativo o usa una foto para saber qué poner en la cámara.' : 'Apunta al sujeto y pulsa Capturar.'}</p>`;
+      shotEl.innerHTML = `<p class="hx-label">Disparo</p><p class="muted">${reading && ui.source === 'camera'
+        ? 'Este navegador no da la exposición del vídeo en vivo. Pulsa Capturar: se abre la cámara del teléfono y su foto trae los datos para calcular el disparo.'
+        : 'Apunta al sujeto y pulsa Capturar.'}</p>`;
       return;
     }
     const pairs = shotPairs(ev);
     if (!pairs.length) {
       const notes = checkKit(solve({ ev100: ev, iso: ui.iso, comp: ui.comp, mode: 'A', N: k.fMax, t: 0 }), k, 'A');
-      shotEl.innerHTML = `<p class="hx-label">Disparo ${hold ? '· capturado' : '· en vivo'}</p>
+      shotEl.innerHTML = `<p class="hx-label">Disparo ${state}</p>
         <p class="t-heading">Con este equipo no hay combinación posible</p>${notes.map((n) => `<p class="note note--warn">${esc(n.text)}</p>`).join('')}`;
       return;
     }
@@ -767,7 +779,7 @@ export function renderMedir(main) {
     const tag = (p) => [p === picks.best && 'Equilibrada', p === picks.freeze && 'Congelar movimiento', p === picks.deep && 'Más profundidad'].filter(Boolean);
     shotEl.innerHTML = `
       <div class="panel-head">
-        <p class="hx-label">Disparo ${hold ? '· capturado' : '· en vivo'}</p>
+        <p class="hx-label">Disparo ${state}</p>
         <p class="hx-num t-caption muted truncate">${esc(k.name)} · ISO ${ui.iso}${ui.comp ? ` · ${fmtStops(ui.comp)} EV` : ''}</p>
       </div>
       <div class="shot-main">
