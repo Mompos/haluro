@@ -5,7 +5,7 @@ import { beep, canVibrate, vibrate } from '../feedback.js';
 import { icon } from '../icons.js';
 import { clampDim, SAFELIGHT_DIM_MAX, settings } from '../store.js';
 
-export const APP_VERSION = '0.3.0';
+export const APP_VERSION = '0.5.0';
 
 const panel = (label, title, body) => `
   <section class="panel">

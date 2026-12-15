@@ -2,7 +2,7 @@
 // Al cambiar cualquier archivo, sube VERSION: así el navegador descarga la versión nueva
 // y la app ofrece "Actualizar" (ver js/pwa.js).
 
-const VERSION = 'haluro-v0.3.0';
+const VERSION = 'haluro-v0.5.0';
 
 // Todo lo que la app necesita. tests/sw.test.js comprueba que la lista esté completa.
 const ASSETS = [
