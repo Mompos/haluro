@@ -1,11 +1,11 @@
 // Medir: exposímetro de luz reflejada con la cámara (o una foto con EXIF), triángulo de
 // exposición y corrección de reciprocidad. Fórmulas en ../lib/exposicion.js y ../lib/medicion.js.
-import { changes, getRoll } from '../db.js';
+import { changes, getRoll, updateRoll } from '../db.js';
 import { $, esc, segment, setSegment } from '../dom.js';
 import { icon } from '../icons.js';
 import { readExif } from '../lib/exif.js';
 import {
-  checkKit, DEFAULT_KIT, equivFocal, evFromSettings, F_SCALE, fieldFraction, FILMS, fmtF, fmtStops,
+  checkKit, COLOR_FILTERS, DEFAULT_KIT, filterStops, zoneName, zonePlacement, equivFocal, evFromSettings, F_SCALE, fieldFraction, FILMS, fmtF, fmtStops,
   fmtTime, formatById, FORMATS, handheldLimit, ISO_SCALE, log2, luminanceFromEV, matchFilm,
   nearestIndex, rangeScale, reciprocity, solve, T_SCALE,
 } from '../lib/exposicion.js';
@@ -41,13 +41,14 @@ const DEFAULT_UI = {
   trim: 0, // ajuste fino de la lectura absoluta (EV)
   relBase: null, // calibración del modo relativo
   manual: { N: 1.8, t: 0.01, iso: 100 }, // foto sin EXIF
+  filters: { color: 'none', nd: 0, pol: false, ext: 0 }, // filtros y extensión de fuelle (mm)
   rollApplied: null, // último rollo activo cuyo ISO y película se aplicaron
 };
 
 const readUI = () => {
   try {
     const raw = JSON.parse(localStorage.getItem(UI_KEY) || '{}');
-    const ui = { ...DEFAULT_UI, ...raw, manual: { ...DEFAULT_UI.manual, ...raw.manual } };
+    const ui = { ...DEFAULT_UI, ...raw, manual: { ...DEFAULT_UI.manual, ...raw.manual }, filters: { ...DEFAULT_UI.filters, ...raw.filters } };
     ui.kits = Array.isArray(ui.kits) && ui.kits.length ? ui.kits.map((k) => ({ ...DEFAULT_KIT, ...k })) : [{ ...DEFAULT_KIT }];
     return ui;
   } catch {
@@ -76,6 +77,8 @@ export function renderMedir(main) {
   const ui = readUI();
   const save = () => writeUI(ui);
   let spot = { x: 0.5, y: 0.5 };
+  // Zonas: dos puntos medidos, la sombra con detalle y la luz más alta con detalle.
+  const zones = { shadow: null, high: null, next: 'shadow' };
   let hold = false;
   let reading = null;
   let ema = null;
@@ -103,7 +106,7 @@ export function renderMedir(main) {
         </div>
         <div class="medir-tools">
           ${segment('source', ui.source, [['camera', 'Cámara'], ['photo', 'Foto']])}
-          ${segment('mode', ui.mode, [['center', 'Ponderada'], ['spot', 'Puntual']])}
+          ${segment('mode', ui.mode, [['center', 'Ponderada'], ['spot', 'Puntual'], ['zones', 'Zonas']])}
           <div class="row row--fill">
             <button type="button" class="key key--primary" data-action="hold" aria-pressed="false">${icon('camera', 18)} <span>Capturar</span></button>
             <button type="button" class="key" data-action="cal" aria-expanded="false">${icon('sliders-horizontal', 18)} Calibrar</button>
@@ -123,6 +126,7 @@ export function renderMedir(main) {
             <dt class="muted">Modo</dt><dd class="t-caption" data-status>Esperando imagen</dd>
           </dl>
           <p class="note note--warn" data-clip hidden></p>
+          <p class="note" data-zone hidden></p>
           <p class="t-caption muted" data-relhint hidden>Este navegador no da la exposición del sensor: solo se miden diferencias (Δ). Pulsa Calibrar y apunta a algo de EV conocido para obtener EV absoluto.</p>
         </section>
         <section class="panel shot" data-shot></section>
@@ -132,6 +136,7 @@ export function renderMedir(main) {
       <div class="medir-col">
         <section class="panel" data-kit></section>
         <section class="panel" data-roll hidden></section>
+        <section class="panel" data-filters></section>
         <section class="panel" data-tri></section>
         <section class="panel" data-rec></section>
         ${formulas()}
@@ -273,7 +278,15 @@ export function renderMedir(main) {
     const frame = `${mask}<rect x="${fx}" y="${fy}" width="${fw}" height="${fh}" class="vf-frame"/>
       <text x="${fx + 6}" y="${fy + 16}" class="vf-label">${k.focal} mm${fr.wide ? ' · más ancho que el móvil' : ''}</text>`;
     let mark;
-    if (ui.mode === 'center') mark = `<circle cx="${fx + fw / 2}" cy="${fy + fh / 2}" r="${0.25 * Math.min(fw, fh)}" class="vf-center"/>`;
+    const pin = (p, label, cls) => {
+      const sx = m.x + p.x * m.w;
+      const sy = m.y + p.y * m.h;
+      const r = 0.03 * Math.hypot(m.w, m.h);
+      return `<g transform="translate(${sx.toFixed(1)} ${sy.toFixed(1)})" class="vf-spot ${cls}"><circle r="${r}"/>
+        <text x="${p.x > 0.7 ? -r - 4 : r + 4}" y="4" text-anchor="${p.x > 0.7 ? 'end' : 'start'}" class="vf-label">${label}</text></g>`;
+    };
+    if (ui.mode === 'zones') mark = (zones.shadow ? pin(zones.shadow, 'Sombra', 'vf-pin') : '') + (zones.high ? pin(zones.high, 'Luz', 'vf-pin') : '');
+    else if (ui.mode === 'center') mark = `<circle cx="${fx + fw / 2}" cy="${fy + fh / 2}" r="${0.25 * Math.min(fw, fh)}" class="vf-center"/>`;
     else {
       const sx = m.x + spot.x * m.w;
       const sy = m.y + spot.y * m.h;
@@ -294,6 +307,13 @@ export function renderMedir(main) {
     const px = (e.clientX - m.r.left - m.x) / m.w;
     const py = (e.clientY - m.r.top - m.y) / m.h;
     if (!(px >= 0 && px <= 1 && py >= 0 && py <= 1)) return;
+    if (ui.mode === 'zones') {
+      zones[zones.next] = { x: px, y: py };
+      zones.next = zones.next === 'shadow' ? 'high' : 'shadow';
+      ema = null;
+      drawOverlay();
+      return;
+    }
     spot = { x: px, y: py };
     setMode('spot');
   });
@@ -512,7 +532,10 @@ export function renderMedir(main) {
       { key: 'comp', label: 'Compensación', scale: COMP_SCALE, value: ui.comp, fmt: (v) => `${fmtStops(v)} EV`, tick: fmtStops },
     ];
   };
-  const solved = () => (reading?.ev == null ? null : solve({ ev100: reading.ev, iso: ui.iso, comp: ui.comp, mode: ui.prio, N: ui.N, t: ui.t }));
+  /** Compensación total: la que elige el usuario más la luz que se comen filtros y fuelle. */
+  const extraStops = () => filterStops({ ...ui.filters, focal: kit().focal }).total;
+  const compTotal = () => ui.comp + extraStops();
+  const solved = () => (reading?.ev == null ? null : solve({ ev100: reading.ev, iso: ui.iso, comp: compTotal(), mode: ui.prio, N: ui.N, t: ui.t }));
 
   function dialHTML(d) {
     const has = d.solved && d.exact != null && isFinite(d.exact) && d.exact > 0;
@@ -582,7 +605,7 @@ export function renderMedir(main) {
 
   function drawTri(force) {
     const sol = solved();
-    const key = `${ui.prio}|${ui.iso}|${ui.N}|${ui.t}|${ui.comp}|${ui.filmId}|${sol ? Math.round(sol.evs * 30) : '-'}`;
+    const key = `${ui.prio}|${ui.iso}|${ui.N}|${ui.t}|${compTotal()}|${ui.filmId}|${sol ? Math.round(sol.evs * 30) : '-'}`;
     if (!force && key === lastTriKey) return;
     lastTriKey = key;
     // Conserva el foco del teclado al redibujar.
@@ -722,7 +745,7 @@ export function renderMedir(main) {
   function shotPairs(ev100) {
     const k = kit();
     const film = FILMS.find((f) => f.id === ui.filmId) || FILMS[0];
-    const evs = ev100 + log2(ui.iso / 100) - ui.comp;
+    const evs = ev100 + log2(ui.iso / 100) - compTotal();
     const ts = rangeScale(T_SCALE, k.tFast, k.tSlow);
     const tol = 2 ** (1 / 6);
     const out = [];
@@ -757,7 +780,7 @@ export function renderMedir(main) {
   function drawShot(force) {
     const ev = reading?.ev;
     const k = kit();
-    const key = `${ev == null ? '-' : Math.round(ev * 30)}|${ui.iso}|${ui.comp}|${ui.filmId}|${ui.kitId}|${JSON.stringify(k)}|${pick}|${hold}|${ui.source}|${reading ? reading.kind : 0}`;
+    const key = `${ev == null ? '-' : Math.round(ev * 30)}|${ui.iso}|${compTotal()}|${roll?.id}|${(roll?.frames || []).length}|${ui.filmId}|${ui.kitId}|${JSON.stringify(k)}|${pick}|${hold}|${ui.source}|${reading ? reading.kind : 0}`;
     const state = hold ? '· capturado' : ui.source === 'photo' ? '· foto' : '· en vivo';
     if (!force && key === lastShotKey) return;
     lastShotKey = key;
@@ -769,7 +792,7 @@ export function renderMedir(main) {
     }
     const pairs = shotPairs(ev);
     if (!pairs.length) {
-      const notes = checkKit(solve({ ev100: ev, iso: ui.iso, comp: ui.comp, mode: 'A', N: k.fMax, t: 0 }), k, 'A');
+      const notes = checkKit(solve({ ev100: ev, iso: ui.iso, comp: compTotal(), mode: 'A', N: k.fMax, t: 0 }), k, 'A');
       shotEl.innerHTML = `<p class="hx-label">Disparo ${state}</p>
         <p class="t-heading">Con este equipo no hay combinación posible</p>${notes.map((n) => `<p class="note note--warn">${esc(n.text)}</p>`).join('')}`;
       return;
@@ -780,7 +803,7 @@ export function renderMedir(main) {
     shotEl.innerHTML = `
       <div class="panel-head">
         <p class="hx-label">Disparo ${state}</p>
-        <p class="hx-num t-caption muted truncate">${esc(k.name)} · ISO ${ui.iso}${ui.comp ? ` · ${fmtStops(ui.comp)} EV` : ''}</p>
+        <p class="hx-num t-caption muted truncate">${esc(k.name)} · ISO ${ui.iso}${ui.comp ? ` · ${fmtStops(ui.comp)} EV` : ''}${extraStops() > 0.05 ? ` · filtros ${fmtStops(extraStops())}` : ''}</p>
       </div>
       <div class="shot-main">
         <div><p class="hx-label">Velocidad</p><p class="t-readout-lg hx-num">${tShow(chosen)}</p></div>
@@ -795,9 +818,69 @@ export function renderMedir(main) {
           <span class="hx-num pair-t">${tShow(p)}</span>
           <span class="t-caption pair-tag">${tag(p).join(' · ')}${Math.abs(p.err) >= 1 / 6 ? `${tag(p).length ? ' · ' : ''}${fmtStops(p.err)}` : ''}</span>
         </button></li>`).join('')}
-      </ul>`;
+      </ul>
+      ${hold || ui.source === 'photo' ? (roll
+        ? `<button type="button" class="key key--primary key--block" data-action="save-frame">${icon('check', 18)} Guardar fotograma ${(roll.frames?.length || 0) + 1} en «${esc(roll.name)}»</button>`
+        : '<p class="t-caption muted">Activa un rollo en Archivo para guardar esta toma en su hoja de tomas.</p>') : ''}`;
+    lastChosen = chosen;
+  }
+  let lastChosen = null;
+
+  /** Miniatura del fotograma (160 px, JPEG) para la hoja de tomas. */
+  function thumb() {
+    const src = ui.source === 'camera' ? video : img;
+    const w0 = ui.source === 'camera' ? video.videoWidth : img.naturalWidth;
+    const h0 = ui.source === 'camera' ? video.videoHeight : img.naturalHeight;
+    if (!w0 || !h0) return null;
+    const c = document.createElement('canvas');
+    c.width = 160;
+    c.height = Math.round((160 * h0) / w0);
+    c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
+    try {
+      return c.toDataURL('image/jpeg', 0.7);
+    } catch {
+      return null;
+    }
+  }
+
+  async function saveFrame() {
+    if (!roll || !lastChosen || reading?.ev == null) return;
+    const fresh = await getRoll(roll.id);
+    const frames = [...(fresh?.frames || [])];
+    const k = kit();
+    const z = reading.zone?.place;
+    frames.push({
+      n: frames.length + 1,
+      at: Date.now(),
+      N: lastChosen.N,
+      t: lastChosen.bulb ? lastChosen.set : lastChosen.marked,
+      bulb: lastChosen.bulb,
+      ev: reading.ev,
+      base: reading.base,
+      iso: ui.iso,
+      comp: ui.comp,
+      filters: { ...ui.filters },
+      kit: { name: k.name, focal: k.focal, format: k.format, id: k.id },
+      film: ui.filmId,
+      mode: ui.mode,
+      spot: { ...spot },
+      zones: { shadow: zones.shadow, high: zones.high },
+      dev: z?.dev || null,
+      thumb: thumb(),
+    });
+    const patch = { frames };
+    if (z?.dev) patch.devHint = z.dev;
+    await updateRoll(roll.id, patch);
+    roll = await getRoll(roll.id);
+    vibrate([20, 40, 20]);
+    setHold(false);
   }
   shotEl.addEventListener('click', (e) => {
+    if (e.target.closest('[data-action="save-frame"]')) {
+      e.stopPropagation();
+      saveFrame();
+      return;
+    }
     const b = e.target.closest('[data-pick]');
     if (!b) return;
     pick = Number(b.dataset.pick);
@@ -807,6 +890,46 @@ export function renderMedir(main) {
     save();
     drawShot(true);
     drawTri(true);
+  });
+
+  // ======================= Filtros y fuelle =======================
+  const filtEl = $('[data-filters]', main);
+  function drawFilters() {
+    const f = ui.filters;
+    const st = filterStops({ ...f, focal: kit().focal });
+    filtEl.innerHTML = `
+      <div class="panel-head"><h2 class="t-heading">Filtros y fuelle</h2>
+        <span class="hx-num t-data ${st.total > 0.05 ? 'dial-solved' : 'muted'}">${st.total > 0.05 ? `${fmtStops(st.total)} pasos` : 'sin pérdida'}</span></div>
+      <div class="kit-form" style="border:0;padding:0">
+        <label class="field span-2"><span class="hx-label">Filtro de color</span>
+          <select class="input" data-ff="color">${COLOR_FILTERS.map((c) => `<option value="${c.id}" ${c.id === f.color ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>
+        <div class="field"><span class="hx-label">ND (pasos)</span>
+          <div class="stepper"><button type="button" class="key" data-nd="-1" aria-label="Menos ND">${icon('minus', 18)}</button>
+            <output class="hx-num t-readout-md">${f.nd}</output>
+            <button type="button" class="key" data-nd="1" aria-label="Más ND">${icon('plus', 18)}</button></div></div>
+        <label class="field"><span class="hx-label">Extensión de fuelle (mm)</span>
+          <input class="input hx-num" type="number" inputmode="numeric" min="0" max="2000" step="1" value="${f.ext}" data-ff="ext"></label>
+        <div class="span-2"><button type="button" class="toggle" role="switch" data-ff-pol aria-checked="${f.pol}">
+          <span class="toggle-text"><span class="t-body" style="display:block">Polarizador</span><span class="t-caption muted" style="display:block">Suma 1½ pasos.</span></span>
+          <span class="toggle-state hx-num t-data muted">${f.pol ? 'SÍ' : 'NO'}</span><span class="toggle-track" aria-hidden="true"></span></button></div>
+        ${st.bellows > 0.05 ? `<p class="t-caption muted span-2">Fuelle: factor ((${kit().focal} + ${f.ext}) / ${kit().focal})² = ${fmtStops(st.bellows)} pasos.</p>` : ''}
+      </div>`;
+  }
+  const setFilters = (patch) => {
+    ui.filters = { ...ui.filters, ...patch };
+    save();
+    drawFilters();
+    drawTri(true);
+  };
+  filtEl.addEventListener('change', (e) => {
+    const k = e.target.dataset.ff;
+    if (k === 'color') setFilters({ color: e.target.value });
+    if (k === 'ext') setFilters({ ext: Math.max(0, Number(e.target.value) || 0) });
+  });
+  filtEl.addEventListener('click', (e) => {
+    const nd = e.target.closest('[data-nd]');
+    if (nd) setFilters({ nd: Math.max(0, Math.min(13, ui.filters.nd + Number(nd.dataset.nd))) });
+    if (e.target.closest('[data-ff-pol]')) setFilters({ pol: !ui.filters.pol });
   });
 
   // ======================= Reciprocidad =======================
@@ -853,10 +976,22 @@ export function renderMedir(main) {
     const has = ev != null && isFinite(ev);
     $('[data-ev]', main).textContent = has ? fmtEV(ev) : '––.–';
     $('[data-lum]', main).textContent = has ? `${fmtLum(luminanceFromEV(ev))} cd/m²` : '—';
-    $('[data-dk]', main).textContent = ui.mode === 'spot' ? 'Zona (vs. promedio)' : 'Δ gris medio';
+    $('[data-dk]', main).textContent = ui.mode === 'spot' ? 'Zona (vs. promedio)' : ui.mode === 'zones' ? 'Sombra · Luz (EV)' : 'Δ gris medio';
+    const zEl = $('[data-zone]', main);
+    zEl.hidden = ui.mode !== 'zones';
+    if (ui.mode === 'zones') {
+      const z = reading?.zone;
+      const p = z?.place;
+      zEl.textContent = !zones.shadow ? 'Toca la sombra donde quieres conservar detalle.'
+        : !zones.high ? 'Ahora toca la luz más alta donde quieres conservar detalle.'
+        : p ? `Sombra en Zona III, luces en Zona ${zoneName(p.highZone)}: rango de ${fmtStops(p.range).replace('+', '')} pasos. ${p.note}`
+        : 'Calibra o usa una foto para ubicar las zonas.';
+    }
     if (reading) {
       const zone = Math.max(0, Math.min(10, Math.round(5 + reading.zoneDelta)));
-      $('[data-delta]', main).textContent = ui.mode === 'spot' ? `${ZONES[zone]}  ${fmtStops(reading.zoneDelta)}` : `${fmtStops(reading.raw)} EV`;
+      $('[data-delta]', main).textContent = ui.mode === 'spot' ? `${ZONES[zone]}  ${fmtStops(reading.zoneDelta)}`
+        : ui.mode === 'zones' ? `${reading.zone?.shEV != null ? fmtEV(reading.zone.shEV) : '—'} · ${reading.zone?.hiEV != null ? fmtEV(reading.zone.hiEV) : '—'}`
+        : `${fmtStops(reading.raw)} EV`;
     } else $('[data-delta]', main).textContent = '—';
     let status = 'Esperando imagen';
     if (reading?.kind === 'abs') status = ui.source === 'photo' ? (photo?.exif && !photo.exif.partial ? 'Absoluta · EXIF' : 'Absoluta · datos manuales') : `Absoluta · sensor ${fmtTime(reading.sensor.t)} ISO ${Math.round(reading.sensor.iso)}`;
@@ -892,31 +1027,86 @@ export function renderMedir(main) {
     }
     if (!px) return;
     const frame = frameFrac(px.width, px.height);
-    const m = meter(px, { mode: ui.mode, spot, frame });
+    const m = meter(px, { mode: ui.mode === 'zones' ? 'center' : ui.mode, spot, frame });
     if (!m) return;
     const avg = ui.mode === 'spot' ? meter(px, { mode: 'center', spot, frame }) : m;
-    let ev = null;
-    if (kind === 'abs') ev = base + m.stops + ui.trim;
-    else if (ui.relBase != null) ev = ui.relBase + m.stops;
+    const off = kind === 'abs' ? base + ui.trim : ui.relBase; // EV de la imagen: EV_zona = off + Δ
+    let ev = off == null ? null : off + m.stops;
+    let zone = null;
+    if (ui.mode === 'zones') {
+      const sh = zones.shadow && meter(px, { mode: 'spot', spot: zones.shadow, frame });
+      const hi = zones.high && meter(px, { mode: 'spot', spot: zones.high, frame });
+      zone = { shEV: sh && off != null ? off + sh.stops : null, hiEV: hi && off != null ? off + hi.stops : null };
+      if (zone.shEV != null && zone.hiEV != null) {
+        zone.place = zonePlacement(zone.shEV, zone.hiEV, filmKind());
+        ev = zone.place.settingsEV;
+      } else if (zone.shEV != null) ev = zone.shEV + 2;
+    }
     // Suavizado exponencial en vivo: la lectura no baila con el ruido del sensor.
     ema = ev == null ? null : ema == null || ui.source === 'photo' ? ev : ema + 0.35 * (ev - ema);
     const prevKind = reading?.kind;
-    reading = { ev: ema, raw: m.stops, kind, sensor, clipHi: m.clipHi, clipLo: m.clipLo, zoneDelta: m.stops - avg.stops };
+    reading = { ev: ema, raw: m.stops, base: off, kind, sensor, zone, clipHi: m.clipHi, clipLo: m.clipLo, zoneDelta: m.stops - avg.stops };
     drawReadout();
     if (ui.mode === 'spot') drawOverlay();
+    if (recallPending) {
+      recallPending = false;
+      setHold(true);
+    }
     drawTri(false);
     drawShot(false);
     if (!cal.hidden && prevKind !== kind) drawCal();
   }
 
+  /** B/N o color: manda el proceso del rollo activo; si no, el tipo de la película elegida. */
+  function filmKind() {
+    if (roll?.process === 'bn') return 'bn';
+    if (roll?.process === 'c41' || roll?.process === 'e6') return 'color';
+    return FILMS.find((f) => f.id === ui.filmId)?.kind || 'bn';
+  }
+
+  // ======================= Retomar un fotograma guardado (desde Archivo) =======================
+  let recallPending = false;
+  async function recall() {
+    let req = null;
+    try {
+      req = JSON.parse(sessionStorage.getItem('haluro.medir.recall') || 'null');
+      sessionStorage.removeItem('haluro.medir.recall');
+    } catch {
+      return;
+    }
+    if (!req) return;
+    const r = await getRoll(req.rollId);
+    const f = r?.frames?.[req.index];
+    if (!f || !f.thumb || f.base == null) return;
+    if (ui.kits.some((k) => k.id === f.kit?.id)) ui.kitId = f.kit.id;
+    Object.assign(ui, { iso: f.iso, comp: f.comp || 0, filters: { ...DEFAULT_UI.filters, ...f.filters }, filmId: f.film || ui.filmId, mode: f.mode || 'center' });
+    if (f.spot) spot = f.spot;
+    if (f.zones) Object.assign(zones, f.zones, { next: 'shadow' });
+    save();
+    // La miniatura se mide con la misma exposición de base que tenía la toma original.
+    photo = { url: f.thumb, exif: { N: 1, t: 2 ** -f.base, iso: 100 }, recalled: true };
+    img.src = f.thumb;
+    await img.decode().catch(() => {});
+    pick = f.N;
+    setSegment($('[data-segment="mode"]', main), ui.mode);
+    setSource('photo');
+    clampToKit();
+    drawKit();
+    drawFilters();
+    drawTri(true);
+    recallPending = true;
+  }
+
   // ======================= Inicio =======================
   clampToKit();
   drawKit();
+  drawFilters();
   drawTri(true);
   drawVF();
   loadRoll();
   if (ui.source === 'camera') startCam();
   raf = requestAnimationFrame(tick);
+  recall();
 
   return () => {
     alive = false;

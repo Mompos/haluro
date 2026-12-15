@@ -97,34 +97,34 @@ export function solve({ ev100, iso, comp, mode, N, t }) {
 // ─────────────────────────────────────────────────────────────
 
 export const FILMS = [
-  { id: 'hp5', name: 'Ilford HP5 Plus', iso: 400, model: { type: 'power', p: 1.31 }, src: 'Ilford, oficial' },
-  { id: 'fp4', name: 'Ilford FP4 Plus', iso: 125, model: { type: 'power', p: 1.26 }, src: 'Ilford, oficial' },
-  { id: 'panf', name: 'Ilford Pan F Plus', iso: 50, model: { type: 'power', p: 1.33 }, src: 'Ilford, oficial' },
-  { id: 'd100', name: 'Ilford Delta 100', iso: 100, model: { type: 'power', p: 1.26 }, src: 'Ilford, oficial' },
-  { id: 'd400', name: 'Ilford Delta 400', iso: 400, model: { type: 'power', p: 1.41 }, src: 'Ilford, oficial' },
-  { id: 'd3200', name: 'Ilford Delta 3200', iso: 3200, model: { type: 'power', p: 1.33 }, src: 'Ilford, oficial' },
+  { id: 'hp5', kind: 'bn', name: 'Ilford HP5 Plus', iso: 400, model: { type: 'power', p: 1.31 }, src: 'Ilford, oficial' },
+  { id: 'fp4', kind: 'bn', name: 'Ilford FP4 Plus', iso: 125, model: { type: 'power', p: 1.26 }, src: 'Ilford, oficial' },
+  { id: 'panf', kind: 'bn', name: 'Ilford Pan F Plus', iso: 50, model: { type: 'power', p: 1.33 }, src: 'Ilford, oficial' },
+  { id: 'd100', kind: 'bn', name: 'Ilford Delta 100', iso: 100, model: { type: 'power', p: 1.26 }, src: 'Ilford, oficial' },
+  { id: 'd400', kind: 'bn', name: 'Ilford Delta 400', iso: 400, model: { type: 'power', p: 1.41 }, src: 'Ilford, oficial' },
+  { id: 'd3200', kind: 'bn', name: 'Ilford Delta 3200', iso: 3200, model: { type: 'power', p: 1.33 }, src: 'Ilford, oficial' },
   {
-    id: 'trix', name: 'Kodak Tri-X 400', iso: 400,
+    id: 'trix', kind: 'bn', name: 'Kodak Tri-X 400', iso: 400,
     model: { type: 'table', pts: [[1, 2], [10, 50], [100, 1200]] },
     dev: [[1, -10], [10, -20], [100, -30]],
     src: 'Kodak, oficial (tabla)',
   },
   {
-    id: 'tmy', name: 'Kodak T-Max 400', iso: 400,
+    id: 'tmy', kind: 'bn', name: 'Kodak T-Max 400', iso: 400,
     model: { type: 'table', pts: [[1, 1.26], [10, 15], [100, 300]] },
     src: 'Kodak, oficial (tabla)',
   },
   {
-    id: 'tmx', name: 'Kodak T-Max 100', iso: 100,
+    id: 'tmx', kind: 'bn', name: 'Kodak T-Max 100', iso: 100,
     model: { type: 'table', pts: [[1, 1.26], [10, 15], [100, 200]] },
     src: 'Kodak, oficial (tabla)',
   },
-  { id: 'portra160', name: 'Kodak Portra 160', iso: 160, model: { type: 'power', p: 1.3 }, src: 'Estimación: Kodak no publica datos >1 s', est: true },
-  { id: 'portra400', name: 'Kodak Portra 400', iso: 400, model: { type: 'power', p: 1.3 }, src: 'Estimación: Kodak no publica datos >1 s', est: true },
-  { id: 'portra800', name: 'Kodak Portra 800', iso: 800, model: { type: 'power', p: 1.3 }, src: 'Estimación: Kodak no publica datos >1 s', est: true },
-  { id: 'cs800t', name: 'CineStill 800T', iso: 800, model: { type: 'power', p: 1.3 }, src: 'Guía general de CineStill (Tm^1.3), sin tabla oficial', est: true },
-  { id: 'cs400d', name: 'CineStill 400D', iso: 400, model: { type: 'power', p: 1.3 }, src: 'Guía general de CineStill (Tm^1.3), sin tabla oficial', est: true },
-  { id: 'cs50d', name: 'CineStill 50D', iso: 50, model: { type: 'power', p: 1.3 }, src: 'Guía general de CineStill (Tm^1.3), sin tabla oficial', est: true },
+  { id: 'portra160', kind: 'color', name: 'Kodak Portra 160', iso: 160, model: { type: 'power', p: 1.3 }, src: 'Estimación: Kodak no publica datos >1 s', est: true },
+  { id: 'portra400', kind: 'color', name: 'Kodak Portra 400', iso: 400, model: { type: 'power', p: 1.3 }, src: 'Estimación: Kodak no publica datos >1 s', est: true },
+  { id: 'portra800', kind: 'color', name: 'Kodak Portra 800', iso: 800, model: { type: 'power', p: 1.3 }, src: 'Estimación: Kodak no publica datos >1 s', est: true },
+  { id: 'cs800t', kind: 'color', name: 'CineStill 800T', iso: 800, model: { type: 'power', p: 1.3 }, src: 'Guía general de CineStill (Tm^1.3), sin tabla oficial', est: true },
+  { id: 'cs400d', kind: 'color', name: 'CineStill 400D', iso: 400, model: { type: 'power', p: 1.3 }, src: 'Guía general de CineStill (Tm^1.3), sin tabla oficial', est: true },
+  { id: 'cs50d', kind: 'color', name: 'CineStill 50D', iso: 50, model: { type: 'power', p: 1.3 }, src: 'Guía general de CineStill (Tm^1.3), sin tabla oficial', est: true },
   { id: 'none', name: 'Sin corrección', iso: null, model: { type: 'none' }, src: '' },
 ];
 
@@ -251,4 +251,59 @@ export function checkKit(sol, kit, prio) {
     out.push({ kind: 'over', stops: log2(sol.N / kit.fMin) * 2, text: `El lente cierra hasta f/${fmtF(kit.fMin)}: a f/${fmtF(kit.fMin)} necesitas ${fmtTime(t)}.` });
   }
   return out;
+}
+
+// ─────────────────────────────────────────────────────────────
+// Filtros y fuelle: luz que se pierde antes de llegar a la película, en pasos.
+//   Filtro: factor F → log2(F) pasos.  ND: pasos directos (ND 0.3 = 1 paso).
+//   Fuelle: factor ((f + e) / f)², e = extensión más allá de infinito → 2·log2((f + e)/f) pasos.
+// ─────────────────────────────────────────────────────────────
+
+export const COLOR_FILTERS = [
+  { id: 'none', name: 'Sin filtro de color', stops: 0 },
+  { id: 'yellow', name: 'Amarillo (#8, ×2)', stops: 1 },
+  { id: 'orange', name: 'Naranja (#21, ×4)', stops: 2 },
+  { id: 'red', name: 'Rojo (#25, ×8)', stops: 3 },
+  { id: 'green', name: 'Verde (#11, ×4)', stops: 2 },
+  { id: 'blue', name: 'Azul 80A (×4, luz de tungsteno)', stops: 2 },
+];
+export const POLARIZER_STOPS = 1.5;
+
+export function filterStops({ color = 'none', nd = 0, pol = false, ext = 0, focal = 50 } = {}) {
+  const c = COLOR_FILTERS.find((f) => f.id === color)?.stops || 0;
+  const n = Math.max(0, Number(nd) || 0);
+  const p = pol ? POLARIZER_STOPS : 0;
+  const b = ext > 0 && focal > 0 ? 2 * log2((focal + ext) / focal) : 0;
+  return { color: c, nd: n, pol: p, bellows: b, total: c + n + p + b };
+}
+
+// ─────────────────────────────────────────────────────────────
+// Sistema de zonas simplificado. El fotómetro pone lo medido en Zona V.
+//   Sombra a Zona III = 2 pasos menos de exposición:  EV_ajuste = EV_sombra + 2
+//   La luz cae entonces en  Zona = III + (EV_luz − EV_sombra).
+//   B/N: la luz debería caer en VII (revelado N). Cada zona de más pide N−1; de menos, N+1 (máx. ±2).
+//   Color negativo: mismo punto de sombra; aguanta luces hasta ~Zona IX.
+// ─────────────────────────────────────────────────────────────
+
+const ROMAN = ['0', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X'];
+export const zoneName = (z) => (z > 10.5 ? '>X' : ROMAN[Math.max(0, Math.min(10, Math.round(z)))]);
+
+export function zonePlacement(shadowEV, highEV, kind = 'bn') {
+  const range = highEV - shadowEV;
+  const settingsEV = shadowEV + 2;
+  const highZone = 3 + range;
+  let dev = null;
+  let note;
+  if (kind === 'color') {
+    note = highZone > 9.5
+      ? 'Las luces pasan de Zona IX: en negativo color perderán detalle. Si importan más que las sombras, cierra 1 paso.'
+      : 'Contraste dentro de la latitud del negativo color.';
+  } else {
+    const n = Math.max(-2, Math.min(2, Math.round(7 - highZone)));
+    dev = n === 0 ? 'N' : `N${n > 0 ? '+' : '−'}${Math.abs(n)}`;
+    note = n === 0 ? 'Revelado normal: las luces caen en Zona VII.'
+      : n < 0 ? `Escena contrastada: revela ${dev} (menos tiempo) para que las luces bajen a Zona VII.`
+      : `Escena plana: revela ${dev} (más tiempo) para subir las luces a Zona VII.`;
+  }
+  return { range, settingsEV, highZone, dev, note };
 }

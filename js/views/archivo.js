@@ -1,6 +1,6 @@
 // Archivo (versión esqueleto): rollos en IndexedDB y elección del rollo activo.
 // Las fichas de películas, tiempos base y diagnóstico llegarán en el PR del módulo Archivo.
-import { addRoll, changes, deleteRoll, listRolls } from '../db.js';
+import { addRoll, changes, deleteRoll, getRoll, listRolls, updateRoll } from '../db.js';
 import { $, $$, esc, segment, setSegment } from '../dom.js';
 import { icon } from '../icons.js';
 import { settings } from '../store.js';
@@ -38,11 +38,20 @@ export function renderArchivo(main) {
   const formSlot = $('[data-slot="form"]', main);
   const newBtn = $('[data-action="new"]', main);
 
+  const openSheets = new Set(); // hojas de tomas desplegadas (sobreviven al redibujado)
+  list.addEventListener('toggle', (e) => {
+    const d = e.target.closest?.('details[data-sheet]');
+    if (!d) return;
+    const id = Number(d.dataset.sheet);
+    if (d.open) openSheets.add(id);
+    else openSheets.delete(id);
+  }, true);
+
   async function refresh() {
     const rolls = await listRolls();
     const active = settings.get().activeRollId;
     empty.hidden = rolls.length > 0 || !!formSlot.firstChild;
-    list.innerHTML = rolls.map((r) => rollRow(r, r.id === active)).join('');
+    list.innerHTML = rolls.map((r) => rollRow(r, r.id === active, openSheets.has(r.id))).join('');
   }
 
   newBtn.addEventListener('click', () => {
@@ -79,6 +88,21 @@ export function renderArchivo(main) {
         if (id === active) settings.set('activeRollId', null);
         await deleteRoll(id);
         break;
+      case 'recall':
+        // Medir abre la miniatura con la exposición de base guardada y vuelve a calcular el disparo.
+        try {
+          sessionStorage.setItem('haluro.medir.recall', JSON.stringify({ rollId: id, index: Number(btn.dataset.frame) }));
+        } catch {
+          /* sin almacenamiento de sesión */
+        }
+        location.hash = '#/medir';
+        break;
+      case 'del-frame': {
+        const r = await getRoll(id);
+        const frames = (r?.frames || []).filter((_, i) => i !== Number(btn.dataset.frame)).map((f, i) => ({ ...f, n: i + 1 }));
+        await updateRoll(id, { frames });
+        break;
+      }
     }
   });
 
@@ -88,7 +112,32 @@ export function renderArchivo(main) {
   return () => changes.removeEventListener('change', onChange);
 }
 
-function rollRow(r, active) {
+const fmtT = (t) => (t < 0.4 ? `1/${Math.round(1 / t)}` : t < 60 ? `${Math.round(t * 10) / 10}"` : `${Math.floor(t / 60)}′${String(Math.round(t % 60)).padStart(2, '0')}"`);
+const fmtN = (n) => (n < 10 ? n.toFixed(1) : String(Math.round(n)));
+
+/** Hoja de tomas: cada fotograma guardado desde Medir, con miniatura y exposición. */
+function sheet(r, open) {
+  const frames = r.frames || [];
+  if (!frames.length) return '';
+  return `
+    <details class="sheet" data-sheet="${r.id}" ${open ? 'open' : ''}>
+      <summary class="t-caption">${frames.length} toma${frames.length === 1 ? '' : 's'}${r.devHint ? ` · revelado sugerido ${esc(r.devHint)}` : ''}</summary>
+      <ol class="frames">
+        ${frames.map((f, i) => `
+          <li class="frame">
+            ${f.thumb ? `<img src="${esc(f.thumb)}" alt="" width="64" height="48">` : '<span class="frame-noimg"></span>'}
+            <div class="frame-main">
+              <p class="hx-num t-data">#${f.n} · f/${fmtN(f.N)} · ${f.bulb ? 'B ' : ''}${fmtT(f.t)}</p>
+              <p class="t-caption muted truncate">EV ${f.ev.toFixed(1)} · ${esc(f.kit?.name || '')} ${f.kit?.focal || ''} mm${f.dev ? ` · ${esc(f.dev)}` : ''} · ${new Date(f.at).toLocaleString('es', { dateStyle: 'short', timeStyle: 'short' })}</p>
+            </div>
+            <button type="button" class="key" data-action="recall" data-frame="${i}">Retomar</button>
+            <button type="button" class="icon-btn" data-action="del-frame" data-frame="${i}">${icon('trash', 18)}<span class="sr-only">Borrar toma ${f.n}</span></button>
+          </li>`).join('')}
+      </ol>
+    </details>`;
+}
+
+function rollRow(r, active, open = false) {
   const iso = r.shotIso !== r.boxIso ? `ISO ${r.boxIso} → ${r.shotIso}` : `ISO ${r.boxIso}`;
   return `
     <li class="roll" data-id="${r.id}">
@@ -108,6 +157,7 @@ function rollRow(r, active) {
           ${icon('trash', 18)}<span class="sr-only">Borrar ${esc(r.name)}</span>
         </button>
       </span>
+      ${sheet(r, open)}
     </li>`;
 }
 

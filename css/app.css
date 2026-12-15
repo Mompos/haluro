@@ -780,3 +780,18 @@ button {
 .pair[aria-pressed='true'] .pair-t { font-weight: 500; }
 .pair-tag { color: var(--ink-muted); }
 .vf[data-held] { border-color: var(--signal); border-width: 2px; }
+
+/* Zonas: marcas con nombre en el visor */
+.vf-pin circle { stroke-width: 2.5; }
+
+/* Hoja de tomas (Archivo) */
+.sheet { flex-basis: 100%; padding-left: calc(var(--size-hit) + var(--space-3)); }
+.sheet summary { cursor: pointer; min-height: 32px; display: flex; align-items: center; color: var(--ink-muted); }
+.frames { display: grid; gap: var(--space-2); padding-top: var(--space-2); }
+.frame { display: flex; align-items: center; gap: var(--space-3); }
+.frame img,
+.frame-noimg { flex: none; width: 64px; height: 48px; object-fit: cover; border: 1px solid var(--line); background: var(--surface-200); }
+.frame-main { flex: 1; min-width: 0; }
+@media (max-width: 480px) {
+  .sheet { padding-left: 0; }
+}

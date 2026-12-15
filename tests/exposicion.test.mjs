@@ -83,3 +83,23 @@ test('equipo: avisa cuando el triángulo se sale del lente o del obturador', () 
   const s = solve({ ev100: 8, iso: 100, comp: 0, mode: 'S', N: 0, t: 1 / 500 });
   assert.equal(checkKit(s, k, 'S').some((x) => x.kind === 'under'), true);
 });
+
+import { filterStops, zonePlacement } from '../js/lib/exposicion.js';
+
+test('filtros y fuelle suman pasos', () => {
+  assert.equal(filterStops({ color: 'red' }).total, 3);
+  assert.equal(filterStops({ color: 'yellow', nd: 3, pol: true }).total, 5.5);
+  near(filterStops({ ext: 50, focal: 50 }).bellows, 2, 1e-9, 'macro 1:1 = 2 pasos');
+  assert.equal(filterStops().total, 0);
+});
+
+test('zonas: sombra a Zona III y revelado según dónde caen las luces', () => {
+  const n = zonePlacement(10, 14, 'bn');
+  assert.equal(n.settingsEV, 12);
+  assert.equal(n.highZone, 7);
+  assert.equal(n.dev, 'N');
+  assert.equal(zonePlacement(9, 14, 'bn').dev, 'N−1');
+  assert.equal(zonePlacement(9, 16, 'bn').dev, 'N−2');
+  assert.equal(zonePlacement(10, 13, 'bn').dev, 'N+1');
+  assert.equal(zonePlacement(9, 16.5, 'color').dev, null);
+});
